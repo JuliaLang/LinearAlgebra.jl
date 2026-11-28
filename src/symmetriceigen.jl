@@ -403,25 +403,21 @@ end
 function _eigenhermtridiag(A::Hermitian{<:Complex,<:Tridiagonal}; kwargs...)
     (; dl, d, du) = parent(A)
     N = length(d)
-    if N <= 1
-        eigen(parent(A); kwargs...)
+    if A.uplo == 'U'
+        E = du'
+        Er = abs.(du)
     else
-        if A.uplo == 'U'
-            E = du'
-            Er = abs.(du)
-        else
-            E = dl
-            Er = abs.(E)
-        end
-        S = Vector{eigtype(eltype(A))}(undef, N)
-        S[1] = 1
-        for i ∈ 1:N-1
-            S[i+1] = iszero(Er[i]) ? oneunit(eltype(S)) : S[i] * sign(E[i])
-        end
-        B = SymTridiagonal(float.(real.(d)), Er)
-        Λ, Φ = eigen(B; kwargs...)
-        return Eigen(Λ, Diagonal(S) * Φ)
+        E = dl
+        Er = abs.(E)
     end
+    S = Vector{eigtype(eltype(A))}(undef, N)
+    N > 0 && (S[1] = 1)
+    for i ∈ 1:N-1
+        S[i+1] = iszero(Er[i]) ? oneunit(eltype(S)) : S[i] * sign(E[i])
+    end
+    B = SymTridiagonal(float.(real.(d)), Er)
+    Λ, Φ = eigen(B; kwargs...)
+    return Eigen(Λ, Diagonal(S) * Φ)
 end
 
 function eigvals(A::Hermitian{Complex{T}, <:Tridiagonal}; kwargs...) where {T}
