@@ -2,13 +2,19 @@
 
 using Test, LinearAlgebra
 using LinearAlgebra: BlasFloat, errorbounds, full!, transpose!,
-    UpperOrUnitUpperTriangular, LowerOrUnitLowerTriangular, UnitUpperOrUnitLowerTriangular
+    UpperOrUnitUpperTriangular, LowerOrUnitLowerTriangular, UnitUpperOrUnitLowerTriangular,
+    UpperOrLowerTriangular
 
 check_uplo(::Any, ::Any, ::Any) = false
 check_uplo(::typeof(==), ::UpperOrUnitUpperTriangular, ::UpperOrUnitUpperTriangular) = true
 check_uplo(::typeof(==), ::LowerOrUnitLowerTriangular, ::LowerOrUnitLowerTriangular) = true
 check_uplo(::typeof(!=), ::UpperOrUnitUpperTriangular, ::LowerOrUnitLowerTriangular) = true
 check_uplo(::typeof(!=), ::LowerOrUnitLowerTriangular, ::UpperOrUnitUpperTriangular) = true
+
+# `copy` of a triangular matrix with a strided parent leaves the entries that the wrapper
+# ignores uninitialized; copying the whole parent keeps them deterministic in tests of
+# methods that should not read them
+tricopy(A::T) where {T<:UpperOrLowerTriangular} = T(copy(parent(A)))
 
 # Random triangular test matrix: random bits for `Bool`, small integers for `Int`, and a
 # well-conditioned Cholesky factor for floating-point element types. The parent is a full
@@ -62,8 +68,8 @@ function test_triangular(elty1_types)
             @test convert(t1{eltyw}, A1)::t1{eltyw} == A1
 
             # full!
-            P = copy(parent(A1))
-            @test full!(t1(P)) === P == M1
+            B = tricopy(A1)
+            @test full!(B) === parent(B) == M1
 
             # similar
             simA1 = similar(A1)
@@ -186,12 +192,12 @@ function test_triangular(elty1_types)
             # [c]transpose[!] (test views as well, see issue #14317)
             # transpose
             @test copy(transpose(A1)) == transpose(M1)
-            A1ctr = transpose!(t1(copy(parent(A1))))
+            A1ctr = transpose!(tricopy(A1))
             @test A1ctr == transpose(A1)
             @test typeof(A1ctr).name == typeof(transpose(A1)).name
             # adjoint
             @test copy(A1') == M1'
-            A1cadj = adjoint!(t1(copy(parent(A1))))
+            A1cadj = adjoint!(tricopy(A1))
             @test A1cadj == adjoint(A1)
             @test typeof(A1cadj).name == typeof(adjoint(A1)).name
 
@@ -202,9 +208,9 @@ function test_triangular(elty1_types)
                 # adjoint
                 @test copy(viewA1') == MviewA1'
                 # transpose!
-                @test transpose!(t1(view(copy(A1).data, vrange, vrange))) == transpose(viewA1)
+                @test transpose!(t1(view(tricopy(A1).data, vrange, vrange))) == transpose(viewA1)
                 # adjoint!
-                @test adjoint!(t1(view(copy(A1).data, vrange, vrange))) == adjoint(viewA1)
+                @test adjoint!(t1(view(tricopy(A1).data, vrange, vrange))) == adjoint(viewA1)
             end
 
             # diag
@@ -263,7 +269,7 @@ function test_triangular(elty1_types)
                 β = eltype(A1) == Bool ? true : 2
                 ci = cr * im
                 if eltype(A1) <: Real
-                    A1tmp = t1(copy(parent(A1)))
+                    A1tmp = tricopy(A1)
                     rmul!(A1tmp, cr)
                     @test A1tmp == cr * A1
                     A1tmp .= A1
@@ -280,7 +286,7 @@ function test_triangular(elty1_types)
                     A1tmp .= A1
                     @test mul!(A1tmp, cr, A2tmp, 0, β) == β*A1
                 else
-                    A1tmp = t1(copy(parent(A1)))
+                    A1tmp = tricopy(A1)
                     rmul!(A1tmp, ci)
                     @test A1tmp == ci * A1
                     A1tmp .= A1
@@ -315,7 +321,7 @@ function test_triangular(elty1_types)
             @test isa(invA1, t1)
             # make sure the call to LAPACK works right
             if eltype(A1) <: BlasFloat
-                @test LinearAlgebra.inv!(t1(copy(parent(A1)))) ≈ inv(lu(M1))
+                @test LinearAlgebra.inv!(tricopy(A1)) ≈ inv(lu(M1))
             end
 
             # Determinant
@@ -440,20 +446,20 @@ function test_triangular(elty1_types)
                     @test_throws DimensionMismatch A2' * offsizeA
                     @test_throws DimensionMismatch A2 * offsizeA
                     if (check_uplo(==, A1, A2) && eltype(A1) == eltype(A2) ∉ (Int, Bool) && !(A1 isa UnitUpperOrUnitLowerTriangular))
-                        @test rdiv!(t1(copy(parent(A1))), A2)::t1 ≈ A1 / A2 ≈ M1 / M2
-                        @test ldiv!(A2, t1(copy(parent(A1))))::t1 ≈ A2 \ A1 ≈ M2 \ M1
+                        @test rdiv!(tricopy(A1), A2)::t1 ≈ A1 / A2 ≈ M1 / M2
+                        @test ldiv!(A2, tricopy(A1))::t1 ≈ A2 \ A1 ≈ M2 \ M1
                     end
                     if (check_uplo(!=, A1, A2) && eltype(A1) == eltype(A2) ∉ (Int, Bool) && !(A2 isa UnitUpperOrUnitLowerTriangular))
-                        @test lmul!(adjoint(A1), t2(copy(parent(A2)))) ≈ A1' * A2 ≈ M1' * M2
-                        @test lmul!(transpose(A1), t2(copy(parent(A2)))) ≈ transpose(A1) * A2 ≈ transpose(M1) * M2
-                        @test ldiv!(adjoint(A1), t2(copy(parent(A2)))) ≈ A1' \ A2 ≈ M1' \ M2
-                        @test ldiv!(transpose(A1), t2(copy(parent(A2)))) ≈ transpose(A1) \ A2 ≈ transpose(M1) \ M2
+                        @test lmul!(adjoint(A1), tricopy(A2)) ≈ A1' * A2 ≈ M1' * M2
+                        @test lmul!(transpose(A1), tricopy(A2)) ≈ transpose(A1) * A2 ≈ transpose(M1) * M2
+                        @test ldiv!(adjoint(A1), tricopy(A2)) ≈ A1' \ A2 ≈ M1' \ M2
+                        @test ldiv!(transpose(A1), tricopy(A2)) ≈ transpose(A1) \ A2 ≈ transpose(M1) \ M2
                     end
                     if (check_uplo(!=, A1, A2) && eltype(A1) == eltype(A2) ∉ (Int, Bool) && !(A1 isa UnitUpperOrUnitLowerTriangular))
-                        @test rmul!(t1(copy(parent(A1))), adjoint(A2)) ≈ A1 * A2' ≈ M1 * M2'
-                        @test rmul!(t1(copy(parent(A1))), transpose(A2)) ≈ A1 * transpose(A2) ≈ M1 * transpose(M2)
-                        @test rdiv!(t1(copy(parent(A1))), adjoint(A2)) ≈ A1 / A2' ≈ M1 / M2'
-                        @test rdiv!(t1(copy(parent(A1))), transpose(A2)) ≈ A1 / transpose(A2) ≈ M1 / transpose(M2)
+                        @test rmul!(tricopy(A1), adjoint(A2)) ≈ A1 * A2' ≈ M1 * M2'
+                        @test rmul!(tricopy(A1), transpose(A2)) ≈ A1 * transpose(A2) ≈ M1 * transpose(M2)
+                        @test rdiv!(tricopy(A1), adjoint(A2)) ≈ A1 / A2' ≈ M1 / M2'
+                        @test rdiv!(tricopy(A1), transpose(A2)) ≈ A1 / transpose(A2) ≈ M1 / transpose(M2)
                     end
                 end
             end
