@@ -62,7 +62,8 @@ function test_triangular(elty1_types)
             @test convert(t1{eltyw}, A1)::t1{eltyw} == A1
 
             # full!
-            @test full!(copy(A1)) == A1
+            P = copy(parent(A1))
+            @test full!(t1(P)) === P == M1
 
             # similar
             simA1 = similar(A1)
