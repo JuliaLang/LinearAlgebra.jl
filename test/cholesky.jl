@@ -15,6 +15,11 @@ isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 using Main.LinearAlgebraTestHelpers.Quaternions
 using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
+# parents of `Symmetric(A, uplo)` and `Hermitian(A, uplo)` for a Hermitian `A`, which hold the
+# entries of `B` where the wrapper ignores them, so that reading them shows
+symparent(A, B, uplo) = uplo == :U ? A + tril(B, -1) : A + triu(B, 1)
+hermparent(A, B, uplo) = symparent(A, B, uplo) + Diagonal(diag(B) .- real.(diag(B)))
+
 function unary_ops_tests(a, ca, tol; n=size(a, 1))
     @test inv(ca)*a ≈ Matrix(I, n, n)
     @test a*inv(ca) ≈ Matrix(I, n, n)
@@ -116,10 +121,10 @@ end
         @test all(x -> x ≈ √apos, cholesky(apos).factors)
 
         # Test cholesky with Symmetric/Hermitian upper/lower
-        apds  = Symmetric(apd)
-        apdsL = Symmetric(apd, :L)
-        apdh  = Hermitian(apd)
-        apdhL = Hermitian(apd, :L)
+        apds  = Symmetric(symparent(apd, a, :U))
+        apdsL = Symmetric(symparent(apd, a, :L), :L)
+        apdh  = Hermitian(hermparent(apd, a, :U))
+        apdhL = Hermitian(hermparent(apd, a, :L), :L)
         if eltya <: Real
             capds = cholesky(apds)
             unary_ops_tests(apds, capds, ε*κ*n)
@@ -281,8 +286,9 @@ end
                     A = randn(5,5)
                 end
                 A = convert(Matrix{eltya}, A'A)
-                @test Matrix(cholesky(A).L) ≈ Matrix(invoke(LinearAlgebra._chol!, Tuple{AbstractMatrix, Type{LowerTriangular}}, copy(A), LowerTriangular)[1])
-                @test Matrix(cholesky(A).U) ≈ Matrix(invoke(LinearAlgebra._chol!, Tuple{AbstractMatrix, Type{UpperTriangular}}, copy(A), UpperTriangular)[1])
+                R = randn(eltya, 5, 5)
+                @test Matrix(cholesky(A).L) ≈ Matrix(invoke(LinearAlgebra._chol!, Tuple{AbstractMatrix, Type{LowerTriangular}}, hermparent(A, R, :L), LowerTriangular)[1])
+                @test Matrix(cholesky(A).U) ≈ Matrix(invoke(LinearAlgebra._chol!, Tuple{AbstractMatrix, Type{UpperTriangular}}, hermparent(A, R, :U), UpperTriangular)[1])
             end
         end
     end
@@ -310,8 +316,9 @@ end
     A = T[1 2; 2 1]
     B = T[1 2; 0 1]
     C = T[2 0; 0 0]
+    HA = Hermitian(T[1 2; 7 1]) # == Hermitian(A)
     # check = (true|false)
-    for M in (A, Hermitian(A), B, C)
+    for M in (A, HA, B, C)
         @test_throws PosDefException cholesky(M)
         @test_throws PosDefException cholesky!(copy(M))
         @test_throws PosDefException cholesky(M; check = true)
@@ -319,7 +326,7 @@ end
         @test !issuccess(cholesky(M; check = false))
         @test !issuccess(cholesky!(copy(M); check = false))
     end
-    for M in (A, Hermitian(A)) # hermitian, but not semi-positive definite
+    for M in (A, HA) # hermitian, but not semi-positive definite
         @test_throws RankDeficientException cholesky(M, RowMaximum())
         @test_throws RankDeficientException cholesky!(copy(M), RowMaximum())
         @test_throws RankDeficientException cholesky(M, RowMaximum(); check = true)
@@ -377,12 +384,13 @@ Base.setindex!(v::WrappedVector, val, i::Integer) = setindex!(v.data, val, i)
     A = complex.(randn(10,5), randn(10, 5))
     v = complex.(randn(5), randn(5))
     w = WrappedVector(v)
+    R = complex.(randn(5, 5), randn(5, 5))
     for uplo in (:U, :L)
         AcA = A'*A
         BcB = AcA + v*v'
         BcB = (BcB + BcB')/2
-        F = cholesky(Hermitian(AcA, uplo))
-        G = cholesky(Hermitian(BcB, uplo))
+        F = cholesky(Hermitian(hermparent(AcA, R, uplo), uplo))
+        G = cholesky(Hermitian(hermparent(BcB, R, uplo), uplo))
         @test getproperty(lowrankupdate(F, v), uplo) ≈ getproperty(G, uplo)
         @test getproperty(lowrankupdate(F, w), uplo) ≈ getproperty(G, uplo)
         @test_throws DimensionMismatch lowrankupdate(F, Vector{eltype(v)}(undef,length(v)+1))
@@ -395,8 +403,9 @@ end
 @testset "cholesky up- and downdates with a matrix" begin
     A = complex.(randn(10,5), randn(10, 5))
     V = complex.(randn(5, 3), randn(5, 3))
+    R = complex.(randn(5, 5), randn(5, 5))
     for uplo in (:U, :L)
-        AcA = Hermitian(A'*A, uplo)
+        AcA = Hermitian(hermparent(A'*A, R, uplo), uplo)
         BcB = hermitianpart!(AcA + V*V', uplo)
         F = cholesky(AcA)
         G = cholesky(BcB)
@@ -529,7 +538,7 @@ end
         Symmetric(SymTridiagonal(fill(T(2.0), 4), ones(3)), :U),
         Symmetric(SymTridiagonal(fill(T(2.0), 4), ones(3)), :L),
         Tridiagonal(ones(3), fill(T(2.0), 4), ones(3)),
-        Hermitian(Tridiagonal(ones(3), fill(T(2.0), 4), ones(3)), :U),
+        Hermitian(Tridiagonal(fill(-7.0, 3), fill(T(2.0), 4), ones(3)), :U),
         Hermitian(Bidiagonal(fill(T(2.0), 4), ones(3), :U), :U),
         Hermitian(Bidiagonal(fill(T(2.0), 4), ones(3), :U), :L),
         Hermitian(Bidiagonal(fill(T(2.0), 4), ones(3), :L), :L),
@@ -557,8 +566,8 @@ end
     C = cholesky(A)
     @test C.L * C.U ≈ A
     @test parent(C.U) isa Bidiagonal
-    A = Hermitian(Tridiagonal(Hermitian(B'B)), :L)
-    C = cholesky(A)
+    q = randn(Quaternion{Float64}, 4)
+    C = cholesky(Hermitian(Tridiagonal(A.dl, A.d + q .- real.(q), randn(Quaternion{Float64}, 3)), :L))
     @test C.L * C.U ≈ A
     @test parent(C.U) isa Bidiagonal
 end
@@ -721,17 +730,15 @@ end
 @testset "diag" begin
     for T in (Float64, ComplexF64), k in (0, 1, -3), uplo in (:U, :L)
         A = randn(T, 100, 100)
-        P = Hermitian(A' * A, uplo)
-        C = cholesky(P)
-        @test diag(P, k) ≈ diag(C, k)
+        C = cholesky(Hermitian(hermparent(A' * A, A, uplo), uplo))
+        @test diag(A' * A, k) ≈ diag(C, k)
     end
 end
 
 @testset "cholesky_of_cholesky" begin
     for T in (Float64, ComplexF64), uplo in (:U, :L)
         A = randn(T, 100, 100)
-        P = Hermitian(A' * A, uplo)
-        C = cholesky(P)
+        C = cholesky(Hermitian(hermparent(A' * A, A, uplo), uplo))
         CC = cholesky(C)
         @test C == CC
     end
@@ -765,7 +772,7 @@ end
 end
 
 @testset "generic Cholesky of an indefinite matrix, lower" begin
-    A = Hermitian(big.([3.0 2; 2 0]), :L)
+    A = Hermitian(big.([3.0 5; 2 0]), :L)
     C = cholesky(A; check = false)
     @test !issuccess(C)
     @test C.info == 2
