@@ -10,19 +10,22 @@ check_uplo(::typeof(==), ::LowerOrUnitLowerTriangular, ::LowerOrUnitLowerTriangu
 check_uplo(::typeof(!=), ::UpperOrUnitUpperTriangular, ::LowerOrUnitLowerTriangular) = true
 check_uplo(::typeof(!=), ::LowerOrUnitLowerTriangular, ::UpperOrUnitUpperTriangular) = true
 
-# Random triangular test matrix: random bits with a nonzero diagonal (to keep it nonsingular)
-# for `Bool`, small integers for `Int`, and a well-conditioned Cholesky factor
-# for floating-point element types.
+# Random triangular test matrix: random bits for `Bool`, small integers for `Int`, and a
+# well-conditioned Cholesky factor for floating-point element types. The parent is a full
+# matrix with random entries in the triangle that the wrapper ignores, and for the unit
+# triangular types its diagonal is not unit, so that methods reading these entries fail.
 function rand_triangular(t, uplo, elty, n)
     A = if elty == Bool
         B = rand(Bool, n, n)
-        B[diagind(B)] .= true
+        # a nonzero diagonal keeps the non-unit matrices nonsingular
+        B[diagind(B)] .= t in (UpperTriangular, LowerTriangular)
         B
     elseif elty == Int
-        rand(1:7, n, n)
+        rand(2:7, n, n)
     else
-        U = Matrix(cholesky(randn(elty, n, n) |> t -> t't).U) # plain storage, not an UpperTriangular parent
-        uplo === :U ? U : copy(U')
+        U = cholesky(randn(elty, n, n) |> t -> t't).U
+        R = randn(elty, n, n)
+        uplo === :U ? U + tril(R, -1) : U' + triu(R, 1)
     end
     return t(A)
 end
