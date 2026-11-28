@@ -203,7 +203,7 @@ end
 function _chol!(A::AbstractMatrix, ::Type{UpperTriangular})
     require_one_based_indexing(A)
     n = checksquare(A)
-    realdiag = eltype(A) <: Complex
+    realdiag = eltype(A) <: Number
     @inbounds begin
         for k = 1:n
             Akk = realdiag ? real(A[k,k]) : A[k,k]
@@ -230,7 +230,7 @@ end
 function _chol!(A::AbstractMatrix, ::Type{LowerTriangular})
     require_one_based_indexing(A)
     n = checksquare(A)
-    realdiag = eltype(A) <: Complex
+    realdiag = eltype(A) <: Number
     @inbounds begin
         for k = 1:n
             Akk = realdiag ? real(A[k,k]) : A[k,k]
