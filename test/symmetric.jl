@@ -381,8 +381,8 @@ end
                     @test asym^2.5   ≈ (Symmetric(a)^2.5)::Symmetric
                     @test asym^-2.5  ≈ (Symmetric(a)^-2.5)::Symmetric
                     @test aposs^2.5  ≈ (Symmetric(pposs.U)^2.5)::Symmetric
-                    @test aherm^2.5  ≈ (Hermitian(a)^2.5)#::Hermitian
-                    @test aherm^-2.5 ≈ (Hermitian(a)^-2.5)#::Hermitian
+                    @test aherm^2.5  ≈ (Hermitian(a)^2.5)
+                    @test aherm^-2.5 ≈ (Hermitian(a)^-2.5)
                     @test apos^2.5   ≈ (Hermitian(ppos.U)^2.5)::Hermitian
                 end
             end
