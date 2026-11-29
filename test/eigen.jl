@@ -7,6 +7,11 @@ isdefined(Main, :pruned_old_LA) || @eval Main include("prune_old_LA.jl")
 using Test, LinearAlgebra, Random
 using LinearAlgebra: BlasComplex, BlasFloat, BlasReal, QRPivoted, UtiAUi!, eigtype
 
+# parents of `Symmetric(A, uplo)` and `Hermitian(A, uplo)` for a symmetric or Hermitian `A`,
+# which hold the entries of `B` where the wrapper ignores them, so that reading them shows
+symparent(A, B, uplo) = uplo == :U ? A + tril(B, -1) : A + triu(B, 1)
+hermparent(A, B, uplo) = symparent(A, B, uplo) + Diagonal(diag(B) .- real.(diag(B)))
+
 n = 10
 
 # Split n into 2 parts for tests needing two matrices
@@ -86,6 +91,13 @@ aimg  = randn(n,n)/2
                 a_sg = view(a, 1:n, n1+1:n2)
             end
             ASG2 = a_sg'a_sg
+            # parents of the wrappers, with entries of `a` where the wrappers ignore them, and
+            # views like `asym_sg` in the second iteration
+            G = a[1:n1, 1:n1]
+            sg(P) = isa(a, Array) ? P : view(P, 1:n1, 1:n1)
+            psym = (U = sg(symparent(asym_sg, G, :U)), L = sg(symparent(asym_sg, G, :L)))
+            pher = (U = sg(hermparent(asym_sg, G, :U)), L = sg(hermparent(asym_sg, G, :L)))
+            pASG2 = (U = sg(hermparent(ASG2, G, :U)), L = sg(hermparent(ASG2, G, :L)))
             f = eigen(asym_sg, ASG2)
             @test asym_sg*f.vectors ≈ (ASG2*f.vectors) * Diagonal(f.values)
             @test f.values ≈ eigvals(asym_sg, ASG2)
@@ -112,9 +124,9 @@ aimg  = randn(n,n)/2
             if !(eltya <: Integer)
                 for atyp in (eltya <: Real ? (Symmetric, Hermitian) : (Hermitian,))
                     for utyp in (UpperTriangular, Diagonal), uplo in (:L, :U)
-                        A = atyp(asym_sg, uplo)
+                        A = atyp((atyp === Symmetric ? psym : pher)[uplo], uplo)
                         U = utyp(ASG2)
-                        @test UtiAUi!(copy(A), U) ≈ U' \ A / U
+                        @test UtiAUi!(copy(A), U) ≈ U' \ asym_sg / U
                     end
                 end
             end
@@ -123,21 +135,21 @@ aimg  = randn(n,n)/2
             D = Diagonal(ASG2)
             for uplo in (:L, :U)
                 if eltya <: Real
-                    fs = eigen(Symmetric(asym_sg, uplo), ASG2)
+                    fs = eigen(Symmetric(psym[uplo], uplo), ASG2)
                     @test fs.values ≈ f.values
                     @test abs.(fs.vectors) ≈ abs.(f.vectors)  # may change sign
-                    gs = eigen(Symmetric(asym_sg, uplo), D)
-                    @test Symmetric(asym_sg, uplo)*gs.vectors ≈ (D*gs.vectors) * Diagonal(gs.values)
+                    gs = eigen(Symmetric(psym[uplo], uplo), D)
+                    @test asym_sg*gs.vectors ≈ (D*gs.vectors) * Diagonal(gs.values)
                 end
-                fh = eigen(Hermitian(asym_sg, uplo), ASG2)
+                fh = eigen(Hermitian(pher[uplo], uplo), ASG2)
                 @test fh.values ≈ f.values
                 @test abs.(fh.vectors) ≈ abs.(f.vectors)  # may change sign
-                gh = eigen(Hermitian(asym_sg, uplo), D)
-                @test Hermitian(asym_sg, uplo)*gh.vectors ≈ (D*gh.vectors) * Diagonal(gh.values)
-                gd = eigen(Matrix(Hermitian(ASG2, uplo)), D)
-                @test Hermitian(ASG2, uplo) * gd.vectors ≈ D * gd.vectors * Diagonal(gd.values)
-                gd = eigen(Hermitian(Tridiagonal(ASG2), uplo), D)
-                @test Hermitian(Tridiagonal(ASG2), uplo) * gd.vectors ≈ D * gd.vectors * Diagonal(gd.values)
+                gh = eigen(Hermitian(pher[uplo], uplo), D)
+                @test asym_sg*gh.vectors ≈ (D*gh.vectors) * Diagonal(gh.values)
+                gd = eigen(Matrix(Hermitian(pASG2[uplo], uplo)), D)
+                @test ASG2 * gd.vectors ≈ D * gd.vectors * Diagonal(gd.values)
+                gd = eigen(Hermitian(Tridiagonal(pASG2[uplo]), uplo), D)
+                @test Tridiagonal(ASG2) * gd.vectors ≈ D * gd.vectors * Diagonal(gd.values)
             end
             gd = eigen(D, D)
             @test all(≈(1), gd.values)
@@ -294,21 +306,22 @@ end
 @testset "Float16 values match the factorizations" begin
     A = Float16[2 1 0; 1 3 1; 0 1 4]    # symmetric positive definite
     N = Float16[1 2 0; 3 4 1; 0 1 2]    # nonsymmetric, real eigenvalues
+    PA = symparent(A, N, :U)  # Hermitian(PA) == A
     for T in (Float16, ComplexF16)
         R = real(T)
-        H = Hermitian(T.(A))
+        H = Hermitian(T.(PA))
         B = T.(Diagonal(Float16[3, 2, 1]))
         # value-only functions return half precision, like `eigen` and `svd`
         for (v, v32) in ((eigvals(T.(N)), eigvals(eigtype(T).(N))),
-                         (eigvals(H), eigvals(Hermitian(eigtype(T).(A)))),
-                         (eigvals(H, 1:2), eigvals(Hermitian(eigtype(T).(A)), 1:2)),
-                         (eigvals(H, 0, 10), eigvals(Hermitian(eigtype(T).(A)), 0, 10)),
+                         (eigvals(H), eigvals(Hermitian(eigtype(T).(PA)))),
+                         (eigvals(H, 1:2), eigvals(Hermitian(eigtype(T).(PA)), 1:2)),
+                         (eigvals(H, 0, 10), eigvals(Hermitian(eigtype(T).(PA)), 0, 10)),
                          (eigvals(T.(N), B), eigvals(eigtype(T).(N), eigtype(T).(B))),
-                         (eigvals(H, Hermitian(B)), eigvals(Hermitian(eigtype(T).(A)), Hermitian(eigtype(T).(B)))),
+                         (eigvals(H, Hermitian(B)), eigvals(Hermitian(eigtype(T).(PA)), Hermitian(eigtype(T).(B)))),
                          (eigvals(Tridiagonal(T.(A))), eigvals(Tridiagonal(eigtype(T).(A)))),
-                         (eigvals(Hermitian(Tridiagonal(T.(A)))), eigvals(Hermitian(Tridiagonal(eigtype(T).(A))))),
+                         (eigvals(Hermitian(Tridiagonal(T.(PA)))), eigvals(Hermitian(Tridiagonal(eigtype(T).(PA))))),
                          (svdvals(T.(N)), svdvals(eigtype(T).(N))),
-                         (svdvals(H), svdvals(Hermitian(eigtype(T).(A)))),
+                         (svdvals(H), svdvals(Hermitian(eigtype(T).(PA)))),
                          (svdvals(UpperTriangular(T.(N))), svdvals(UpperTriangular(eigtype(T).(N)))),
                          (svdvals(Bidiagonal(T.(N), :U)), svdvals(Bidiagonal(eigtype(T).(N), :U))),
                          (svdvals(T.(N), B), svdvals(eigtype(T).(N), eigtype(T).(B))),
@@ -399,8 +412,8 @@ end
     @test schur(A).T == schur(Ac).T
     @test svdvals(A) == svdvals(Ac)
     @test eigvals(Real[1 2; 3 4], Number[1 0; 0 im]) == eigvals([1.0 2; 3 4], ComplexF64[1 0; 0 im])
-    @test eigvals(Hermitian(Number[2 im; -im 2])) == eigvals(Hermitian(ComplexF64[2 im; -im 2]))
-    @test eigvals(Symmetric(Real[2 1; 1 2f0])) == eigvals(Symmetric(Float32[2 1; 1 2]))
+    @test eigvals(Hermitian(Number[2 im; 5 2])) == eigvals(Hermitian(ComplexF64[2 im; -im 2]))
+    @test eigvals(Symmetric(Real[2 1; 5 2f0])) == eigvals(Symmetric(Float32[2 1; 1 2]))
     # values in the triangle that is not referenced by the wrapper do not affect the result
     S = Symmetric(Real[2.0 1; 1 2])
     S.data[2,1] = big(7)
@@ -436,15 +449,17 @@ end
         end
         # the hermitian fast path returns exactly real values
         @test all(isreal, eigvals(H))
-        @test eigvals(H) == eigvals(Hermitian(H))
-        @test eigvals(Hermitian(H)) isa Vector{real(S)}
-        @test eigen(Hermitian(H)).values isa Vector{real(S)}
+        HH = Hermitian(T[1+3im 1; 5 2])  # == Hermitian(H)
+        HP = Hermitian(T[2 0; 4 1])      # == Hermitian(P)
+        @test eigvals(H) == eigvals(HH)
+        @test eigvals(HH) isa Vector{real(S)}
+        @test eigen(HH).values isa Vector{real(S)}
         @test eigmin(H) isa real(S)
         @test eigmax(H) isa real(S)
-        @test eigmin(H) ≈ eigmin(Hermitian(H))
-        @test eigmax(H) ≈ eigmax(Hermitian(H))
-        @test eigmin(eigen(H)) === minimum(eigvals(Hermitian(H)))
-        @test eigmax(eigen(H, P)) ≈ maximum(eigvals(Hermitian(H), Hermitian(P)))
+        @test eigmin(H) ≈ eigmin(HH)
+        @test eigmax(H) ≈ eigmax(HH)
+        @test eigmin(eigen(H)) === minimum(eigvals(HH))
+        @test eigmax(eigen(H, P)) ≈ maximum(eigvals(HH, HP))
         # non-Hermitian complex matrices throw even if their computed eigenvalues happen to
         # be real (G's are), as whether they are exactly real is subject to rounding
         @test_throws DomainError eigmax(G)
