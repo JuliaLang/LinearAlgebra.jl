@@ -203,12 +203,12 @@ end
 function _chol!(A::AbstractMatrix, ::Type{UpperTriangular})
     require_one_based_indexing(A)
     n = checksquare(A)
-    realdiag = eltype(A) <: Complex
+    scalardiag = eltype(A) <: Number
     @inbounds begin
         for k = 1:n
-            Akk = realdiag ? real(A[k,k]) : A[k,k]
+            Akk = scalardiag ? real(A[k,k]) : A[k,k]
             for i = 1:k - 1
-                Akk -= realdiag ? abs2(A[i,k]) : A[i,k]'A[i,k]
+                Akk -= scalardiag ? abs2(A[i,k]) : A[i,k]'A[i,k]
             end
             A[k,k] = Akk
             Akk, info = _chol!(Akk, UpperTriangular)
@@ -230,12 +230,12 @@ end
 function _chol!(A::AbstractMatrix, ::Type{LowerTriangular})
     require_one_based_indexing(A)
     n = checksquare(A)
-    realdiag = eltype(A) <: Complex
+    scalardiag = eltype(A) <: Number
     @inbounds begin
         for k = 1:n
-            Akk = realdiag ? real(A[k,k]) : A[k,k]
+            Akk = scalardiag ? real(A[k,k]) : A[k,k]
             for i = 1:k - 1
-                Akk -= realdiag ? abs2(A[k,i]) : A[k,i]*A[k,i]'
+                Akk -= scalardiag ? abs2(A[k,i]) : A[k,i]*A[k,i]'
             end
             A[k,k] = Akk
             Akk, info = _chol!(Akk, LowerTriangular)
