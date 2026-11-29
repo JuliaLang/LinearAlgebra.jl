@@ -223,4 +223,12 @@ end
     testeigvecs(H, @view vals[2:2])
 end
 
+@testset "eigen of a 1x1 Hermitian tridiagonal matrix with non-real stored diagonal" begin
+    T = Hermitian(Tridiagonal(ComplexF64[], ComplexF64[2+3im], ComplexF64[]))
+    E = eigen(T)
+    @test E.values isa Vector{Float64}
+    @test E.values ≈ [2]
+    @test T * E.vectors ≈ E.vectors * Diagonal(E.values)
+end
+
 end # module TestSymmetricEigen
