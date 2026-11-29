@@ -16,6 +16,11 @@ using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 using Main.LinearAlgebraTestHelpers.Quaternions
 using Main.LinearAlgebraTestHelpers.Furlongs
 
+# parents of `Symmetric(A, uplo)` and `Hermitian(A, uplo)` for a symmetric or Hermitian `A`,
+# which hold the entries of `B` where the wrapper ignores them, so that reading them shows
+symparent(A, B, uplo) = uplo == :U ? A + tril(B, -1) : A + triu(B, 1)
+hermparent(A, B, uplo) = symparent(A, B, uplo) + Diagonal(diag(B) .- real.(diag(B)))
+
 n = 10
 
 # Split n into 2 parts for tests needing two matrices
@@ -53,19 +58,24 @@ bimint = rand(1:5, n, 2)
     asym = transpose(a) + a                  # symmetric indefinite
     aher = a' + a                  # Hermitian indefinite
     apd  = a' * a                  # Positive-definite
-    for (a, a2, aher, apd) in ((a, a2, aher, apd),
-                               (view(a, 1:n, 1:n),
-                                view(a2, 1:n, 1:n),
-                                view(aher, 1:n, 1:n),
-                                view(apd , 1:n, 1:n)))
+    # parents of the wrappers, with the entries of `a2` where the wrappers ignore them
+    psym = (U = symparent(asym, a2, :U), L = symparent(asym, a2, :L))
+    pher = (U = hermparent(aher, a2, :U), L = hermparent(aher, a2, :L))
+    ppd  = (U = hermparent(apd, a2, :U), L = hermparent(apd, a2, :L))
+    subview(P) = map(A -> view(A, 1:n, 1:n), P)
+    for (a, aher, apd, psym, pher, ppd) in ((a, aher, apd, psym, pher, ppd),
+                                            (view(a, 1:n, 1:n),
+                                             view(aher, 1:n, 1:n),
+                                             view(apd , 1:n, 1:n),
+                                             subview(psym), subview(pher), subview(ppd)))
         ε = εa = eps(abs(float(one(eltya))))
 
         # Inertia tests
         @testset "$uplo Bunch-Kaufman factor inertia" for uplo in (:L, :U)
             @testset "rook pivoting: $rook" for rook in (false, true)
-                test_list = eltya <: Complex ? (Hermitian(aher, uplo), Hermitian(apd, uplo)) :
-                    (Symmetric(transpose(a) + a, uplo), Hermitian(aher, uplo),
-                Hermitian(apd, uplo))
+                test_list = eltya <: Complex ? (Hermitian(pher[uplo], uplo), Hermitian(ppd[uplo], uplo)) :
+                    (Symmetric(psym[uplo], uplo), Hermitian(pher[uplo], uplo),
+                Hermitian(ppd[uplo], uplo))
                 ελ = n*max(eps(Float64), εa) # zero-eigenvalue threshold
                 ελ = typeof(Integer(one(real(eltya)))) <: Signed ? Rational{BigInt}(ελ) :
                     real(eltya(ελ))
@@ -94,7 +104,7 @@ bimint = rand(1:5, n, 2)
             @test isa(factorize(aher), LinearAlgebra.BunchKaufman)
         end
         @testset "$uplo Bunch-Kaufman factor of indefinite matrix" for uplo in (:L, :U)
-            bc1 = bunchkaufman(Hermitian(aher, uplo))
+            bc1 = bunchkaufman(Hermitian(pher[uplo], uplo))
             @test LinearAlgebra.issuccess(bc1)
             @test logabsdet(bc1)[1] ≈ log(abs(det(bc1)))
             if eltya <: Real
@@ -104,7 +114,7 @@ bimint = rand(1:5, n, 2)
             end
             @test inv(bc1)*aher ≈ Matrix(I, n, n)
             @testset for rook in (false, true)
-                @test inv(bunchkaufman(Symmetric(transpose(a) + a, uplo), rook))*(transpose(a) + a) ≈ Matrix(I, n, n)
+                @test inv(bunchkaufman(Symmetric(psym[uplo], uplo), rook))*(transpose(a) + a) ≈ Matrix(I, n, n)
                 if eltya <: BlasFloat
                     # test also bunchkaufman! without explicit type tag
                     # no bunchkaufman! method for Int ... yet
@@ -122,7 +132,7 @@ bimint = rand(1:5, n, 2)
                     @test getproperty(bc1, uplo)*bc1.D*getproperty(bc1, uplo)' ≈ bc1.P*aher*bc1.P'
                 end
 
-                bc1 = bunchkaufman(Symmetric(asym, uplo))
+                bc1 = bunchkaufman(Symmetric(psym[uplo], uplo))
                 @test getproperty(bc1, uplo)*bc1.D*transpose(getproperty(bc1, uplo)) ≈ asym[bc1.p, bc1.p]
                 @test getproperty(bc1, uplo)*bc1.D*transpose(getproperty(bc1, uplo)) ≈ bc1.P*asym*transpose(bc1.P)
                 @test_throws FieldError bc1.Z
@@ -158,7 +168,7 @@ bimint = rand(1:5, n, 2)
                 epsc = eltya <: Complex ? sqrt(2)*n : n # tolerance scale
 
                 @testset "$uplo Bunch-Kaufman factor of indefinite matrix" for uplo in (:L, :U)
-                    bc1 = bunchkaufman(Hermitian(aher, uplo))
+                    bc1 = bunchkaufman(Hermitian(pher[uplo], uplo))
                     # @test aher*(bc1\b) ≈ b atol=1000ε
                     cda = eltya <: Complex ? cond(ComplexF64.(aher)) : cond(Float64.(aher))
                     cda = real(eltya) <: AbstractFloat ? real(eltya(cda)) : cda
@@ -168,7 +178,7 @@ bimint = rand(1:5, n, 2)
 
                 @testset "$uplo Bunch-Kaufman factors of a pos-def matrix" for uplo in (:U, :L)
                     @testset "rook pivoting: $rook" for rook in (false, true)
-                        bc2 = bunchkaufman(Hermitian(apd, uplo), rook)
+                        bc2 = bunchkaufman(Hermitian(ppd[uplo], uplo), rook)
                         @test LinearAlgebra.issuccess(bc2)
                         bks = split(sprint(show, "text/plain", bc2), "\n")
                         @test bks[1] == summary(bc2)
@@ -198,7 +208,7 @@ end
 @testset "Singular matrices" begin
     R = Float64[1 0; 0 0]
     C = ComplexF64[1 0; 0 0]
-    for A in (R, Symmetric(R), C, Hermitian(C))
+    for A in (R, Symmetric(Float64[1 0; 5 0]), C, Hermitian(ComplexF64[1 0; 5 2im]))
         @test_throws SingularException bunchkaufman(A)
         @test_throws SingularException bunchkaufman!(copy(A))
         @test_throws SingularException bunchkaufman(A; check = true)
@@ -282,7 +292,7 @@ end
 @testset "generic Bunch-Kaufman solve" begin
     for T in (BigFloat, Rational{BigInt}, Complex{Rational{BigInt}}), uplo in (:U, :L), rook in (false, true)
         A = T.([0 1 2 0; 1 0 3 1; 2 3 1 0; 0 1 0 2])
-        F = bunchkaufman(Symmetric(A, uplo), rook)
+        F = bunchkaufman(Symmetric(symparent(A, T.(reshape(1:16, 4, 4)), uplo), uplo), rook)
         # ldiv! returns its argument, also for a vector
         b = T.([1, 2, 3, 4])
         x = copy(b)
@@ -306,9 +316,11 @@ end
     C = complex.(M, [0 1 0 2; 1 0 1 0; 0 1 0 1; 2 0 1 0])
     b = [1, 2, 3, 4]
     B = [1 2; 3 4; 5 6; 7 8]
-    for A in (Symmetric(float(M)), Hermitian(C + C'), Symmetric(big.(M))), rook in (false, true)
+    G = reshape(1:16, 4, 4)
+    for (A, MA) in ((Symmetric(symparent(float(M), G, :U)), float(M)),
+                    (Hermitian(hermparent(C + C', complex.(G, G), :U)), C + C'),
+                    (Symmetric(symparent(big.(M), G, :U)), big.(M))), rook in (false, true)
         F = bunchkaufman(A, rook)
-        MA = Matrix(A)
         @test any(<(0), F.ipiv) # covers 2×2 pivot blocks
         T = eltype(F)
         for R in (b, B)
@@ -324,7 +336,7 @@ end
         @test map(getval, X) ≈ B' / MA
     end
     # in-place solve with a rational factorization and a floating-point right-hand side
-    F = bunchkaufman(Symmetric(Rational{BigInt}.(M)))
+    F = bunchkaufman(Symmetric(symparent(Rational{BigInt}.(M), G, :U)))
     x = big.(float.(b))
     @test ldiv!(F, x) === x
     @test M * x ≈ b
@@ -336,7 +348,7 @@ end
                    (AbstractFloat[2.0 1.0; 1.0 1.5], Float64),
                    (Real[2 1; 1 1.5], Float64),
                    (Real[2//1 1//2; 1//2 3//2], Rational{Int}),
-                   (Hermitian(Number[2 im; -im 3]), Complex{Rational{BigInt}}))
+                   (Hermitian(Number[2 im; 5 3]), Complex{Rational{BigInt}}))
         F = bunchkaufman(A)
         @test F isa BunchKaufman{T}
         @test Matrix(A) * (F \ [1, 2]) ≈ [1, 2]
@@ -356,12 +368,13 @@ end
 
 @testset "rook pivoting with a pivot below the safe minimum" begin
     x = Float16(1e-6) # a subnormal number
+    S = Float16[x x 0; x 1 1; 0 1 3]
     for uplo in (:U, :L)
-        A = Symmetric(Float16[x x 0; x 1 1; 0 1 3], uplo)
+        A = Symmetric(symparent(S, Float16.(reshape(1:9, 3, 3)), uplo), uplo)
         F = bunchkaufman(A, true)
         @test F.ipiv == 1:3
         M = uplo === :U ? F.U * F.D * F.U' : F.L * F.D * F.L'
-        @test M ≈ Matrix(A)[F.p, F.p]
+        @test M ≈ S[F.p, F.p]
     end
 end
 
@@ -389,20 +402,21 @@ end
         T <: Real && W === Hermitian && continue
         M = T.([0 1 2 0; 1 0 3 1; 2 3 1 0; 0 1 0 2] .+ (T <: Complex ? im .* [0 1 0 2; 1 0 1 0; 0 1 0 1; 2 0 1 0] : 0))
         M = W === Hermitian ? M + M' : M + transpose(M)
-        A = W(M, uplo)
+        G = T.(reshape(1:16, 4, 4) .+ (T <: Complex ? im .* reshape(16:-1:1, 4, 4) : 0))
+        A = W(W === Hermitian ? hermparent(M, G, uplo) : symparent(M, G, uplo), uplo)
         F = bunchkaufman(A, rook)
         B = T.([1 2 0 1; 3 4 1 0; 5 6 2 2])
         X = B / F
-        @test X * Matrix(A) == B || X * Matrix(A) ≈ B
-        @test X == B / Matrix(A) || X ≈ B / Matrix(A)
+        @test X * M == B || X * M ≈ B
+        @test X == B / M || X ≈ B / M
         Y = copy(B)
         @test rdiv!(Y, F) === Y
         @test Y == X
         b = T.([1, 2, 3, 4])
         # a row vector gives a 1×n matrix, as for other factorizations
         @test size(b' / F) == (1, 4)
-        @test (b' / F) * Matrix(A) == b' || (b' / F) * Matrix(A) ≈ b'
-        @test transpose(b) / F * Matrix(A) == transpose(b) || transpose(b) / F * Matrix(A) ≈ transpose(b)
+        @test (b' / F) * M == b' || (b' / F) * M ≈ b'
+        @test transpose(b) / F * M == transpose(b) || transpose(b) / F * M ≈ transpose(b)
         @test_throws DimensionMismatch T.(ones(2, 3)) / F
     end
     # complex right-hand side with a real factorization
@@ -417,7 +431,7 @@ end
         A = T.(M)
         # the sign has the element type, and for a Hermitian matrix it is real-valued, also with
         # 2-by-2 pivots
-        F = bunchkaufman(Hermitian(A, uplo), rook)
+        F = bunchkaufman(Hermitian(hermparent(A, T.(reshape(1:9, 3, 3) .+ 2im), uplo), uplo), rook)
         @test any(<(0), F.ipiv)
         l, s = @inferred logabsdet(F)
         @test s isa T && s == -1
@@ -433,7 +447,7 @@ end
     # the logarithm of a rational determinant is a floating-point number, and so is the sign of a
     # complex rational number
     for (T, TS) in ((Rational{BigInt}, Rational{BigInt}), (Complex{Rational{BigInt}}, Complex{BigFloat}))
-        F = bunchkaufman(Hermitian(T.([2 1; 1 -3])))
+        F = bunchkaufman(Hermitian(T.([2 1; 4 -3])))
         l, s = @inferred logabsdet(F)
         @test l isa BigFloat && l ≈ log(7)
         @test s isa TS && s == -1
@@ -452,7 +466,7 @@ end
         M = B + B'
         # a zero diagonal enforces 2-by-2 pivots
         zerodiag && foreach(i -> M[i,i] = 0, 1:n)
-        F = bunchkaufman(Hermitian(M, uplo), rook)
+        F = bunchkaufman(Hermitian(hermparent(M, randn(Quaternion{Float64}, n, n), uplo), uplo), rook)
         @test F isa BunchKaufman{Quaternion{Float64}}
         @test ishermitian(F) && !issymmetric(F)
         zerodiag && @test any(<(0), F.ipiv)
