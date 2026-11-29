@@ -231,9 +231,10 @@ struct UnsupportedAlg <: LinearAlgebra.Algorithm end
     @test_throws ArgumentError eigen!(copy(H); alg = UnsupportedAlg())
     @test eigvals!(copy(H), 1:1) ≈ λ[1:1]
     @test eigvals!(copy(H), 0, 10) ≈ λ
-    # 1x1 complex Hermitian tridiagonal matrix
-    T = Hermitian(Tridiagonal(ComplexF64[], ComplexF64[2], ComplexF64[]))
+    # 1x1 complex Hermitian tridiagonal matrix, whose parent has a non-real diagonal
+    T = Hermitian(Tridiagonal(ComplexF64[], ComplexF64[2+3im], ComplexF64[]))
     E = eigen(T)
+    @test E.values isa Vector{Float64}
     @test E.values ≈ [2]
     @test T * E.vectors ≈ E.vectors * Diagonal(E.values)
 end
