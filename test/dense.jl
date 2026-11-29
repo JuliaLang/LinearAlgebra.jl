@@ -1510,23 +1510,23 @@ end
     @test eltype(L) == eltype(T)
     # Real valued symmetric
     S =  (A -> (A+A')/2)(randn(N,N))
-    T = cbrt(Symmetric(S,:U))
+    T = cbrt(Symmetric(S + tril(randn(N, N), -1), :U))
     @test T*T*T ≈ S
     @test eltype(S) == eltype(T)
-    @test cbrt(Array(Symmetric(S,:U))) == T
+    @test cbrt(S) == T
     # Real valued symmetric
     S =  (A -> (A+A')/2)(randn(N,N))
-    T = cbrt(Symmetric(S,:L))
+    T = cbrt(Symmetric(S + triu(randn(N, N), 1), :L))
     @test T*T*T ≈ S
     @test eltype(S) == eltype(T)
     # Real valued Hermitian
     S =  (A -> (A+A')/2)(randn(N,N))
-    T = cbrt(Hermitian(S,:U))
+    T = cbrt(Hermitian(S + tril(randn(N, N), -1), :U))
     @test T*T*T ≈ S
     @test eltype(S) == eltype(T)
     # Real valued Hermitian
     S =  (A -> (A+A')/2)(randn(N,N))
-    T = cbrt(Hermitian(S,:L))
+    T = cbrt(Hermitian(S + triu(randn(N, N), 1), :L))
     @test T*T*T ≈ S
     @test eltype(S) == eltype(T)
     # Real valued arbitrary

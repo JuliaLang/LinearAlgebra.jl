@@ -175,7 +175,7 @@ end
         T -> (F = hessenberg(rand(T, n, n)); (F.Q, F.factors)),
         # only the uplo triangle of the factors of a Hermitian Hessenberg factorization is
         # written; zero the other one, which Q doesn't read, so that the factors are defined
-        T -> (A = rand(T, n, n); F = hessenberg(Hermitian(A + A'));
+        T -> (A = rand(T, n, n); F = hessenberg(Hermitian(A + A' + tril(A, -1)));
               F.uplo == 'U' ? triu!(F.factors) : tril!(F.factors); (F.Q, F.factors)),
         T -> (F = lq(rand(T, n, n)); (F.Q, F.factors)),
     )

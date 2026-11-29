@@ -125,7 +125,8 @@ let n = 10
                 convert(Matrix{eltya}, eltya <: Complex ?
                     complex.(Areal, Aimg) :
                     Areal)
-        A = herm ? Hermitian(A_ + A_') : A_
+        # a parent with entries of `A_` where the wrapper ignores them
+        A = herm ? Hermitian(A_ + A_' + tril(A_, -1) + Diagonal(diag(A_ - A_'))) : A_
 
         H = hessenberg(A)
         @test Hessenberg(H) === H
@@ -368,7 +369,7 @@ end
 end
 
 @testset "generic multiplication with HessenbergQ and its adjoint" begin
-    hessenbergQs(A) = (hessenberg(A).Q, hessenberg(Hermitian(A'A, :U)).Q, hessenberg(Hermitian(A'A, :L)).Q)
+    hessenbergQs(A) = (hessenberg(A).Q, hessenberg(Hermitian(A'A + tril(A, -1), :U)).Q, hessenberg(Hermitian(A'A + triu(A, 1), :L)).Q)
 
     @testset "matches LAPACK: $elty, n=$n" for
             elty in (Float32, Float64, ComplexF32, ComplexF64), n in (1, 2, 3, 5, 9)

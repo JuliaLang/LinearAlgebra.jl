@@ -277,10 +277,11 @@ LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
 
         # HermOrSym
         A     = rand(elty, n, n)
-        Asym  = Symmetric(A + transpose(A), :U)
-        Aherm = Hermitian(A + adjoint(A), :U)
-        Msym = Array(Asym)
-        Mherm = Array(Aherm)
+        Msym  = A + transpose(A)
+        Mherm = A + adjoint(A)
+        # parents with entries of `A` where the wrappers ignore them
+        Asym  = Symmetric(Msym + tril(A, -1), :U)
+        Aherm = Hermitian(Mherm + tril(A, -1) + Diagonal(diag(A - A')), :U)
         for op in (+, -)
             @test op(Asym, D) isa Symmetric
             @test convert(Array, op(Asym, D)) ≈ Array(Symmetric(op(Msym, M)))
@@ -295,7 +296,6 @@ LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
                 @test convert(Array, op(Dr, Aherm)) ≈ Array(Hermitian(op(Mr, Mherm)))
             end
         end
-        Msym = Array(Asym)
         @test convert(Array, D*transpose(Asym)) ≈ M * convert(Array, transpose(Msym))
         @test convert(Array, D*adjoint(Asym)) ≈ M * convert(Array, adjoint(Asym))
         @test convert(Array, D*transpose(Aherm)) ≈ M * convert(Array, transpose(Aherm))

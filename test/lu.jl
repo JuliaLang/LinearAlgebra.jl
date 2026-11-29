@@ -219,7 +219,8 @@ dimg  = randn(n)/2
     end
 
     @testset "LU of Symmetric/Hermitian" begin
-        for HS in (Hermitian(a'a), Symmetric(a'a))
+        # parents with entries of `a` where the wrappers ignore them
+        for HS in (Hermitian(a'a + tril(a, -1) + Diagonal(diag(a - a'))), Symmetric(a'a + tril(a, -1)))
             luhs = @inferred lu(HS)
             @test luhs.L*luhs.U ≈ luhs.P*Matrix(HS)
         end

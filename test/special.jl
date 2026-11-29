@@ -82,7 +82,7 @@ Random.seed!(1)
     for newtype in [Diagonal, Bidiagonal, SymTridiagonal, UpperTriangular, Matrix]
         @test Matrix(convert(newtype, A)) == Matrix(A)
     end
-    A = UpperTriangular(triu(rand(n,n)))
+    A = UpperTriangular(rand(n, n))
     for newtype in [Diagonal, Bidiagonal, Tridiagonal, SymTridiagonal]
         @test_throws Union{ArgumentError,InexactError} convert(newtype,A)
     end
