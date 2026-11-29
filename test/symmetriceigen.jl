@@ -105,26 +105,26 @@ end
     HU = Hermitian(hermparent(BH, A, :U), :U)
     # eigen
     e0 = eigvals(A,BH; sortby=sf)
-    e,v = eigen(A,bunchkaufman(HL); sortby=sf)
+    e,v = eigen(A, bunchkaufman(HL); sortby=sf)
     @test e0 ≈ e
     @test A*v ≈ BH*v*Diagonal(e)
-    e,v = eigen(A,bunchkaufman(HU); sortby=sf)
+    e,v = eigen(A, bunchkaufman(HU); sortby=sf)
     @test e0 ≈ e
     @test A*v ≈ BH*v*Diagonal(e)
-    e,v = eigen(A,lu(HL); sortby=sf)
+    e,v = eigen(A, lu(HL); sortby=sf)
     @test e0 ≈ e
     @test A*v ≈ BH*v*Diagonal(e)
-    e,v = eigen(A,lu(HU); sortby=sf)
+    e,v = eigen(A, lu(HU); sortby=sf)
     @test e0 ≈ e
     @test A*v ≈ BH*v*Diagonal(e)
     # eigvals
     e0 = eigvals(A,BH; sortby=sf)
-    el = eigvals(A,bunchkaufman(HL); sortby=sf)
-    eu = eigvals(A,bunchkaufman(HU); sortby=sf)
+    el = eigvals(A, bunchkaufman(HL); sortby=sf)
+    eu = eigvals(A, bunchkaufman(HU); sortby=sf)
     @test e0 ≈ el
     @test e0 ≈ eu
-    el = eigvals(A,lu(HL); sortby=sf)
-    eu = eigvals(A,lu(HU); sortby=sf)
+    el = eigvals(A, lu(HL); sortby=sf)
+    eu = eigvals(A, lu(HU); sortby=sf)
     @test e0 ≈ el
     @test e0 ≈ eu
 
@@ -137,26 +137,26 @@ end
     HU = Hermitian(hermparent(BH, A, :U), :U)
     # eigen
     e0 = eigvals(A,BH; sortby=sf)
-    e,v = eigen(A,bunchkaufman(HL); sortby=sf)
+    e,v = eigen(A, bunchkaufman(HL); sortby=sf)
     @test e0 ≈ e
     @test A*v ≈ BH*v*Diagonal(e)
-    e,v = eigen(A,bunchkaufman(HU); sortby=sf)
+    e,v = eigen(A, bunchkaufman(HU); sortby=sf)
     @test e0 ≈ e
     @test A*v ≈ BH*v*Diagonal(e)
-    e,v = eigen(A,lu(HL); sortby=sf)
+    e,v = eigen(A, lu(HL); sortby=sf)
     @test e0 ≈ e
     @test A*v ≈ BH*v*Diagonal(e)
-    e,v = eigen(A,lu(HU); sortby=sf)
+    e,v = eigen(A, lu(HU); sortby=sf)
     @test e0 ≈ e
     @test A*v ≈ BH*v*Diagonal(e)
     # eigvals
     e0 = eigvals(A,BH; sortby=sf)
-    el = eigvals(A,bunchkaufman(HL); sortby=sf)
-    eu = eigvals(A,bunchkaufman(HU); sortby=sf)
+    el = eigvals(A, bunchkaufman(HL); sortby=sf)
+    eu = eigvals(A, bunchkaufman(HU); sortby=sf)
     @test e0 ≈ el
     @test e0 ≈ eu
-    el = eigvals(A,lu(HL); sortby=sf)
-    eu = eigvals(A,lu(HU); sortby=sf)
+    el = eigvals(A, lu(HL); sortby=sf)
+    eu = eigvals(A, lu(HU); sortby=sf)
     @test e0 ≈ el
     @test e0 ≈ eu
 end
