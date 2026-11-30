@@ -840,6 +840,14 @@ function _psd_spectral_product(v, U)
     return Uv * Uv' # often faster than generic matmul by calling BLAS.herk
 end
 
+# wraps a product V * D * V', whose diagonal is real only up to rounding, so that it is exactly
+# real in the parent of a Hermitian result, which dense matrix functions copy
+function _spectralwrap(A, retmat)
+    W = wrappertype(A)(retmat)
+    _symmetrize_diagonal!(retmat, W)
+    return W
+end
+
 # Matrix functions
 ^(A::SymSymTri{<:Complex}, p::Integer) = sympow(A, p)
 ^(A::SelfAdjoint, p::Integer) = sympow(A, p)
@@ -875,7 +883,7 @@ for func in (:cos, :sin, :tan, :cosh, :sinh, :tanh, :atan, :asinh, :cbrt, :abs)
         function ($func)(A::SelfAdjoint)
             F = eigen(A)
             retmat = (F.vectors * Diagonal(($func).(F.values))) * F.vectors'
-            return wrappertype(A)(retmat)
+            return _spectralwrap(A, retmat)
         end
     end
 end
@@ -899,7 +907,7 @@ for func in (:acos, :asin, :atanh)
             F = eigen(A)
             if all(λ -> -1 ≤ λ ≤ 1, F.values)
                 retmat = (F.vectors * Diagonal(($func).(F.values))) * F.vectors'
-                return wrappertype(A)(retmat)
+                return _spectralwrap(A, retmat)
             else
                 retmat = (F.vectors * Diagonal(($func).(complex.(F.values)))) * F.vectors'
                 return nonhermitianwrappertype(A)(retmat)
@@ -912,7 +920,7 @@ function acosh(A::SelfAdjoint)
     F = eigen(A)
     if all(λ -> λ ≥ 1, F.values)
         retmat = (F.vectors * Diagonal(acosh.(F.values))) * F.vectors'
-        return wrappertype(A)(retmat)
+        return _spectralwrap(A, retmat)
     else
         retmat = (F.vectors * Diagonal(acosh.(complex.(F.values)))) * F.vectors'
         return nonhermitianwrappertype(A)(retmat)
@@ -927,14 +935,14 @@ function sincos(A::SelfAdjoint)
     for i in eachindex(S.diag, C.diag, F.values)
         S.diag[i], C.diag[i] = sincos(F.values[i])
     end
-    return wrappertype(A)((F.vectors * S) * F.vectors'), wrappertype(A)((F.vectors * C) * F.vectors')
+    return _spectralwrap(A, (F.vectors * S) * F.vectors'), _spectralwrap(A, (F.vectors * C) * F.vectors')
 end
 
 function log(A::SelfAdjoint)
     F = eigen(A)
     if all(λ -> λ ≥ 0, F.values)
         retmat = (F.vectors * Diagonal(log.(F.values))) * F.vectors'
-        return wrappertype(A)(retmat)
+        return _spectralwrap(A, retmat)
     else
         retmat = (F.vectors * Diagonal(log.(complex.(F.values)))) * F.vectors'
         return nonhermitianwrappertype(A)(retmat)

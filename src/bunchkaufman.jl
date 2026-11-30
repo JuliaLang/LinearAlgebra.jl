@@ -1252,8 +1252,11 @@ bunchkaufman!(A::AbstractMatrix{<:Number}, rook::Bool = false; check::Bool = tru
 ldiv!(B::BunchKaufman{<:Number}, R::AbstractVecOrMat) =
     (checkaliasing(R, B); generic_bksolve!(B, R))
 
-inv(B::BunchKaufman) =
-    issymmetric(B) ? copytri!(B \ I, B.uplo) : copytri!(B \ I, B.uplo, true)
+function inv(B::BunchKaufman)
+    X = B \ I
+    issymmetric(B) && return copytri!(X, B.uplo)
+    return _symmetrize_diagonal!(copytri!(X, B.uplo, true), Hermitian(X, _sym_uplo(B.uplo)))
+end
 
 # the arrays the factorization is stored in, for the aliasing checks (see `deepmightalias`)
 aliasparts(F::BunchKaufman) = (aliasparts(getfield(F, :LD))..., aliasparts(getfield(F, :ipiv))...)
