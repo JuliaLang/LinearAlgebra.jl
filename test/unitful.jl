@@ -388,6 +388,9 @@ end
         Ai = inv(C)
         @test Ai isa Matrix{Furlong{-1,Float64}}
         @test map(getval, Ai) ≈ inv(A0)
+        # a structured right-hand side gets a dense solution
+        @test C \ I isa Matrix{Furlong{-1,Float64}}
+        @test map(getval, C \ I) ≈ inv(A0)
     end
     @test cholesky(Diagonal(Furlong.([4.0, 9.0]))).U == Diagonal(Furlong{1//2}.([2.0, 3.0]))
     @test_throws PosDefException cholesky(Furlong.([1.0 2.0; 2.0 1.0]))

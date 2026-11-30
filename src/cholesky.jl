@@ -572,8 +572,8 @@ function ldiv(C::Cholesky, B::AbstractVecOrMat)
     U = C.uplo == 'U' ? UpperTriangular(C.factors) : LowerTriangular(C.factors)'
     TY = typeof(zero(eltype(B)) / oneunit(T))  # `zero`: the elements of `B` need only form a vector space (cf. #1446)
     TX = typeof(zero(TY) / oneunit(T))
-    Y = ldiv!(similar(B, TY), U', B)
-    return ldiv!(similar(B, TX), U, Y)
+    Y = ldiv!(similar(B, TY, size(B)), U', B)
+    return ldiv!(similar(B, TX, size(B)), U, Y)
 end
 
 @deprecate cholesky(A::Union{StridedMatrix,RealHermSymComplexHerm{<:Real,<:StridedMatrix}}, ::Val{false}; check::Bool = true) cholesky(A, NoPivot(); check) false
