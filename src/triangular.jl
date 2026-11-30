@@ -1352,7 +1352,7 @@ function _triinv!(X::AbstractMatrix, A::UpperOrLowerTriangular, J::AbstractMatri
     return X
 end
 # BLAS solves with all columns of the identity at once
-_triinv!(A::UpperOrLowerTriangularStrided{<:BlasFloat}, X::StridedMatrix) = ldiv!(A, X)
+_triinv!(A::UpperOrLowerTriangular{<:BlasFloat,<:StridedMaybeAdjOrTransMat}, X::StridedMatrix) = ldiv!(A, X)
 
 for (t, uploc, isunitc) in ((:LowerTriangular, 'L', 'N'),
                             (:UnitLowerTriangular, 'L', 'U'),
