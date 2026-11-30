@@ -881,11 +881,28 @@ inv!(C::Cholesky{<:BlasFloat,<:StridedMatrix}) =
 
 inv(C::Cholesky{<:BlasFloat,<:StridedMatrix}) = inv!(copy(C))
 
-# the solve computes both triangles, which are each other's adjoint only up to rounding
+# inv(A) = inv(U) * inv(U)', as in LAPACK's potri, of which only the upper triangle is computed
 function inv(C::Union{Cholesky,CholeskyPivoted})
-    X = C \ I
-    return _symmetrize_diagonal!(copytri!(X, C.uplo, true), Hermitian(X, _sym_uplo(C.uplo)))
+    X = _upper_rrh(inv(C.U))
+    return _unpivot(C, _symmetrize_diagonal!(copytri!(X, 'U', true), Hermitian(X)))
 end
+# the upper triangle of R * R' for an upper triangular R; the lower triangle is left undefined
+function _upper_rrh(R::UpperTriangular)
+    P = parent(R)
+    require_one_based_indexing(P)
+    n = size(P, 1)
+    X = Matrix{typeof(zero(eltype(P)) * zero(eltype(P))')}(undef, n, n)
+    @inbounds for j in 1:n, i in 1:j
+        s = zero(eltype(X))
+        for k in j:n
+            s += P[i,k] * P[j,k]'
+        end
+        X[i,j] = s
+    end
+    return X
+end
+_unpivot(::Cholesky, X) = X
+_unpivot(C::CholeskyPivoted, X) = (ip = invperm(C.p); X[ip, ip])
 
 function inv(C::CholeskyPivoted{<:BlasFloat,<:StridedMatrix})
     ipiv = invperm(C.piv)
