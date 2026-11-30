@@ -1333,6 +1333,9 @@ _inv_identity(A::AbstractTriangular, ::Type{S}) where {S} = Matrix{S}(I, size(A)
 # identity only involves the rows `_trirange(A, k)` and the corresponding diagonal block of `A`.
 _trirange(::UpperOrUnitUpperTriangular, k) = 1:k
 _trirange(A::LowerOrUnitLowerTriangular, k) = k:size(A, 1)
+# a block of an adjoint or transpose stays one, so that the solve can unwrap it
+_viewblock(P, r) = view(P, r, r)
+_viewblock(P::AdjOrTrans, r) = wrapperop(P)(view(parent(P), r, r))
 # An infinite or NaN entry outside these blocks reaches all of the inverse in the full solve, as in
 # the dense inverse, so the full solve is used for such matrices.
 function _triinv!(A::UpperOrLowerTriangular, X::AbstractMatrix)
@@ -1363,7 +1366,7 @@ for (t, uploc, isunitc) in ((:LowerTriangular, 'L', 'N'),
         inv!(A::$t{T,S}) where {T<:BlasFloat,S<:StridedMatrix} =
             $t{T,S}(LAPACK.trtri!($uploc, $isunitc, A.data))
 
-        _triblock(A::$t, r) = $t(view(parent(A), r, r))
+        _triblock(A::$t, r) = $t(_viewblock(parent(A), r))
 
         function inv(A::$t{T}) where {T}
             S = typeof(inv(oneunit(T)))
