@@ -720,6 +720,14 @@ end
     end
 end
 
+@testset "generic inverse with an infinite entry" begin
+    # the infinite entry propagates as in the BLAS inverse
+    M = [2.0 1 Inf; 0 3 1; 0 0 4]
+    for (T, A) in ((UpperTriangular, M), (LowerTriangular, copy(M')))
+        @test isnan.(inv(T(big.(A)))) == isnan.(inv(T(A)))
+    end
+end
+
 @testset "eigvecs for AbstractTriangular" begin
     S = SizedArrays.SizedArray{(3,3)}(reshape(1:9,3,3))
     for T in (UpperTriangular, UnitUpperTriangular,

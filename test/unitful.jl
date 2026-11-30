@@ -344,6 +344,9 @@ end
     @test inv(D)::UnitLowerTriangular == Furlong{-1}.(UnitLowerTriangular([1 0; -4 1]))
     b = [Furlong(5), Furlong(8)]
     @test (C \ b)::Vector{<:Furlong{0}} == (D \ b)::Vector{<:Furlong{0}} == Furlong{0}.([5, -12])
+    # an infinite entry propagates as in the inverse without units
+    M = [2.0 1 Inf; 0 3 1; 0 0 4]
+    @test isnan.(map(x -> x.val, inv(UpperTriangular(Furlong.(M))))) == isnan.(inv(UpperTriangular(M)))
 end
 
 @testset "unitful 3-arg *" begin
