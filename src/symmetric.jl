@@ -426,14 +426,16 @@ end
     return dest
 end
 @inline function _symmetrize_diagonal!(B, A::Symmetric)
+    @boundscheck checkbounds(B, axes(A)...)
     for i = 1:size(A, 1)
-        B[i,i] = symmetric(A[i,i], _sym_uplo(A.uplo))::symmetric_type(eltype(A.data))
+        @inbounds B[i,i] = symmetric(A.data[i,i], _sym_uplo(A.uplo))::symmetric_type(eltype(A.data))
     end
     return B
 end
 @inline function _symmetrize_diagonal!(B, A::Hermitian)
+    @boundscheck checkbounds(B, axes(A)...)
     for i = 1:size(A, 1)
-        B[i,i] = hermitian(A[i,i], _sym_uplo(A.uplo))::hermitian_type(eltype(A.data))
+        @inbounds B[i,i] = hermitian(A.data[i,i], _sym_uplo(A.uplo))::hermitian_type(eltype(A.data))
     end
     return B
 end
