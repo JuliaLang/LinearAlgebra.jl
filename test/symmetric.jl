@@ -51,6 +51,14 @@ end
     @test log(A3) ≈ log(Hermitian(P3))
 end
 
+@testset "dense matrix functions of a Hermitian matrix are Hermitian" begin
+    A = ComplexF64[2 1+2im 3im; 1-2im -1 1+im; -3im 1-im 1]
+    P = ComplexF64[4 1+im 0; 1-im 3 2im; 0 -2im 5] # positive definite
+    for X in (sin(A), asin(A / 8), acosh(P + I), log(P), sincos(A)[1])
+        @test ishermitian(X)
+    end
+end
+
 @testset "Core functionality" begin
     n = 10
     @testset for eltya in (Float64, ComplexF64, BigFloat,
