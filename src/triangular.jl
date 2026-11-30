@@ -1329,6 +1329,31 @@ end
 _inv_identity(A::UpperOrLowerTriangularStrided, ::Type{S}) where {S} = copyto!(similar(A, S, size(A)), I)
 _inv_identity(A::AbstractTriangular, ::Type{S}) where {S} = Matrix{S}(I, size(A))
 
+# The inverse is triangular of the same kind as `A`, so the solve for the k-th column of the
+# identity only involves the rows `_trirange(A, k)` and the corresponding diagonal block of `A`.
+_trirange(::UpperOrUnitUpperTriangular, k) = 1:k
+_trirange(A::LowerOrUnitLowerTriangular, k) = k:size(A, 1)
+# An infinite or NaN entry outside these blocks reaches all of the inverse in the full solve, as in
+# the dense inverse, so the full solve is used for such matrices.
+function _triinv!(A::UpperOrLowerTriangular, X::AbstractMatrix)
+    all(isfinite, A) || return ldiv!(A, X)
+    for k in axes(A, 2)
+        r = _trirange(A, k)
+        ldiv!(_triblock(A, r), view(X, r, k))
+    end
+    return X
+end
+function _triinv!(X::AbstractMatrix, A::UpperOrLowerTriangular, J::AbstractMatrix)
+    all(isfinite, A) || return ldiv!(X, A, J)
+    for k in axes(A, 2)
+        r = _trirange(A, k)
+        ldiv!(view(X, r, k), _triblock(A, r), view(J, r, k))
+    end
+    return X
+end
+# BLAS solves with all columns of the identity at once
+_triinv!(A::UpperOrLowerTriangularStrided{<:BlasFloat}, X::StridedMatrix) = ldiv!(A, X)
+
 for (t, uploc, isunitc) in ((:LowerTriangular, 'L', 'N'),
                             (:UnitLowerTriangular, 'L', 'U'),
                             (:UpperTriangular, 'U', 'N'),
@@ -1338,13 +1363,15 @@ for (t, uploc, isunitc) in ((:LowerTriangular, 'L', 'N'),
         inv!(A::$t{T,S}) where {T<:BlasFloat,S<:StridedMatrix} =
             $t{T,S}(LAPACK.trtri!($uploc, $isunitc, A.data))
 
+        _triblock(A::$t, r) = $t(view(parent(A), r, r))
+
         function inv(A::$t{T}) where {T}
             S = typeof(inv(oneunit(T)))
             if S <: BlasFloat || S === T # i.e. A is unitless
-                $t(ldiv!(convert(AbstractArray{S}, A), _inv_identity(A, S)))
+                $t(_triinv!(convert(AbstractArray{S}, A), _inv_identity(A, S)))
             else
                 J = (one(T)*I)(size(A, 1))
-                $t(ldiv!(similar(A, S, size(A)), A, J))
+                $t(_triinv!(fill!(similar(A, S, size(A)), zero(S)), A, J))
             end
         end
 
