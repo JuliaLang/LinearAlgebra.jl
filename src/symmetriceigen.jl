@@ -320,14 +320,7 @@ end
 # Perform U' \ A / U in-place, where U::Union{UpperTriangular,Diagonal}
 UtiAUi!(A, U) = _UtiAUi!(A, U)
 UtiAUi!(A::Symmetric, U) = Symmetric(_UtiAUi!(copytri!(parent(A), A.uplo), U), _sym_uplo(A.uplo))
-function UtiAUi!(A::Hermitian, U)
-    B = copytri!(parent(A), A.uplo, true)
-    uplo = _sym_uplo(A.uplo)
-    for i in axes(B, 1)
-        B[i,i] = hermitian(B[i,i], uplo)
-    end
-    return Hermitian(_UtiAUi!(B, U), uplo)
-end
+UtiAUi!(A::Hermitian, U) = Hermitian(_UtiAUi!(_symmetrize_diagonal!(copytri!(parent(A), A.uplo, true), A), U), _sym_uplo(A.uplo))
 _UtiAUi!(A, U) = rdiv!(ldiv!(U', A), U)
 
 function eigvals(A::HermOrSym{TA}, B::HermOrSym{TB}; kws...) where {TA,TB}
