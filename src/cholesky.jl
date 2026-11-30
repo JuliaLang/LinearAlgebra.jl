@@ -562,9 +562,10 @@ _reattachunit(C::Cholesky, su) = Cholesky(C.factors .* su, C.uplo, C.info)
 _reattachunit(C::CholeskyPivoted, su) =
     CholeskyPivoted(C.factors .* su, C.uplo, C.piv, C.rank, C.tol, C.info) # `tol` is relative to the dimensionless copy
 
-# `A = U'U`: with `u = oneunit(eltype(U))^2` the unit of `A`, `y = U' \ B` has the units of
-# `B / sqrt(u)` and `x = U \ y` those of `B / u`; both steps need an output array of their own
-function ldiv(C::Cholesky, B::AbstractVecOrMat)
+# `A = U'U` (`A[p,p] = U'U` if pivoted): with `u = oneunit(eltype(U))^2` the unit of `A`,
+# `y = U' \ B` has the units of `B / sqrt(u)` and `x = U \ y` those of `B / u`; both steps need
+# an output array of their own
+function ldiv(C::Union{Cholesky,CholeskyPivoted}, B::AbstractVecOrMat)
     T = eltype(C)
     _isdimensionful(T) || return @invoke ldiv(C::Factorization, B::AbstractVecOrMat)
     require_one_based_indexing(B)
@@ -572,9 +573,15 @@ function ldiv(C::Cholesky, B::AbstractVecOrMat)
     U = C.uplo == 'U' ? UpperTriangular(C.factors) : LowerTriangular(C.factors)'
     TY = typeof(zero(eltype(B)) / oneunit(T))  # `zero`: the elements of `B` need only form a vector space (cf. #1446)
     TX = typeof(zero(TY) / oneunit(T))
-    Y = ldiv!(similar(B, TY, size(B)), U', B)
-    return ldiv!(similar(B, TX, size(B)), U, Y)
+    Y = ldiv!(similar(B, TY, size(B)), U', _pivotrows(C, B))
+    return _unpivotrows!(C, ldiv!(similar(B, TX, size(B)), U, Y))
 end
+_pivotrows(::Cholesky, B) = B
+_pivotrows(C::CholeskyPivoted, B::AbstractVector) = B[C.piv]
+_pivotrows(C::CholeskyPivoted, B::AbstractMatrix) = B[C.piv, :]
+_unpivotrows!(::Cholesky, X) = X
+_unpivotrows!(C::CholeskyPivoted, X::AbstractVector) = invpermute!(X, C.piv)
+_unpivotrows!(C::CholeskyPivoted, X::AbstractMatrix) = (foreach(x -> invpermute!(x, C.piv), eachcol(X)); X)
 
 @deprecate cholesky(A::Union{StridedMatrix,RealHermSymComplexHerm{<:Real,<:StridedMatrix}}, ::Val{false}; check::Bool = true) cholesky(A, NoPivot(); check) false
 

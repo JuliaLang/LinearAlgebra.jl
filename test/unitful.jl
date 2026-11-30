@@ -402,6 +402,16 @@ end
     @test P.p == P0.p && P.rank == 3
     @test map(getval, P.U) ≈ P0.U
     @test map(getval, (P.U'P.U)[invperm(P.p), invperm(P.p)]) ≈ A0
+    @testset "pivoted solves, uplo = $(F.uplo)" for F in (P, cholesky(Hermitian(A, :L), RowMaximum()))
+        x = F \ b
+        @test x isa Vector{Furlong{0,Float64}}
+        @test map(getval, x) ≈ A0 \ b0
+        @test map(getval, F \ [b b]) ≈ A0 \ [b0 b0]
+        @test map(getval, F \ I) ≈ inv(A0)
+        Fi = inv(F)
+        @test Fi isa Matrix{Furlong{-1,Float64}}
+        @test map(getval, Fi) ≈ inv(A0)
+    end
     # a rank deficient matrix with a tolerance in the units of `A`
     R0 = [1.0 1.0; 1.0 1.0]
     @test cholesky(Furlong.(R0), RowMaximum(); check=false).rank == 1

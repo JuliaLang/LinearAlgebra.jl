@@ -143,6 +143,8 @@ function Base.show(io::IO, ::MIME"text/plain", x::TransposeFactorization)
 end
 
 function (\)(F::Factorization, B::AbstractVecOrMat)
+    # the solution of a dimensionful factorization has different units than the factors
+    _isdimensionful(eltype(F)) && return ldiv(F, B)
     require_one_based_indexing(B)
     ldiv!(F, copyto!(matop_dest(\, F, B), B))
 end
