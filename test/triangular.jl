@@ -1265,6 +1265,8 @@ end
             @test flat(T \ B) ≈ F \ flat(B)
             @test flat(Bt / T) ≈ flat(Bt) / F
         end
+        U = UpperTriangular(A)
+        @test flat(U * U) ≈ flat(Matrix(U)) * flat(Matrix(U))
     end
 end
 
