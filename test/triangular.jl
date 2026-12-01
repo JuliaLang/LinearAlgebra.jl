@@ -720,6 +720,15 @@ end
     end
 end
 
+@testset "generic product of triangular matrices with an infinite entry" begin
+    # the infinite entry meets the zeros of the right factor, as in the dense product
+    M = [2.0 1 Inf; 0 3 1; 0 0 4]
+    N = [1.0 2 3; 0 1 2; 0 0 1]
+    for A in (UpperTriangular(big.(M)), LowerTriangular(big.(copy(M')))')
+        @test isnan.(A * UpperTriangular(big.(N))) == isnan.(triu(M) * triu(N))
+    end
+end
+
 @testset "eigvecs for AbstractTriangular" begin
     S = SizedArrays.SizedArray{(3,3)}(reshape(1:9,3,3))
     for T in (UpperTriangular, UnitUpperTriangular,
