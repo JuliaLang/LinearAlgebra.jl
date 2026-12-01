@@ -881,6 +881,11 @@ inv!(C::Cholesky{<:BlasFloat,<:StridedMatrix}) =
 
 inv(C::Cholesky{<:BlasFloat,<:StridedMatrix}) = inv!(copy(C))
 
+# inv(A) = inv(U) * inv(U)', as in LAPACK's potri
+inv(C::Union{Cholesky,CholeskyPivoted}) = _unpivot(C, (R = inv(C.U); R * R'))
+_unpivot(::Cholesky, X) = X
+_unpivot(C::CholeskyPivoted, X) = (ip = invperm(C.p); X[ip, ip])
+
 function inv(C::CholeskyPivoted{<:BlasFloat,<:StridedMatrix})
     ipiv = invperm(C.piv)
     copytri!(LAPACK.potri!(C.uplo, copy(C.factors)), C.uplo, true)[ipiv, ipiv]
