@@ -1279,15 +1279,9 @@ for (TA, TB) in ((:UpperOrLowerTriangularStrided, :StridedMatrix),
                 )
     @eval generic_matmatmul_NN!(C, A::$TA, B::$TB, alpha, beta) = _generic_matmatmul!(C, A, B, alpha, beta)
 end
-# The generic kernel reads the left factor along its columns, or, for an adjoint or transpose,
-# along the columns of its parent. A triangle of an adjoint is therefore passed as an adjoint of a triangle.
-generic_matmatmul_NN!(C, A::UpperOrLowerTriangular{<:Any,<:AdjOrTrans{<:Any,<:StridedMatrix}}, B::AbstractMatrix, alpha, beta) =
-    _generic_matmatmul!(C, _adjtrans_outer(A), B, alpha, beta)
-for (T, Tt) in ((:UpperTriangular, :LowerTriangular), (:LowerTriangular, :UpperTriangular),
-                (:UnitUpperTriangular, :UnitLowerTriangular), (:UnitLowerTriangular, :UnitUpperTriangular)),
-        W in (:Adjoint, :Transpose)
-    @eval _adjtrans_outer(A::$T{<:Any,<:$W}) = $W($Tt(parent(parent(A))))
-end
+# like an adjoint or transpose, a triangle of one is read along the columns of the parent
+__generic_matmatmul!(C, A::UpperOrLowerTriangular{<:Any,<:AdjOrTrans}, B, alpha, beta, ::Val{true}) =
+    _generic_matmatmul_generic!(C, A, B, alpha, beta)
 
 ldiv!(C::AbstractVecOrMat, A::AbstractTriangular, B::AbstractVecOrMat) =
     (checkaliasing(C, A); _ldiv!(C, A, B))
