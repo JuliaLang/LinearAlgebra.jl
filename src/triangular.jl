@@ -1510,7 +1510,7 @@ _nzrows(B, j) = firstindex(B, 1):lastindex(B, 1)
 _nzrows(B::UpperOrUnitUpperTriangular, j) = firstindex(B, 1):j
 _nzrows(B::LowerOrUnitLowerTriangular, j) = j:lastindex(B, 1)
 _skipzeros(A, uploc, unit, B) = false
-function _skipzeros(A, uploc, unit, ::UpperOrLowerTriangular)
+function _skipzeros(A::AbstractMatrix{<:Number}, uploc, unit, ::UpperOrLowerTriangular)
     for j in axes(A, 2), i in (uploc == 'U' ? (firstindex(A, 1):j - unit) : (j + unit:lastindex(A, 1)))
         isfinite(A[i,j]) || return false
     end
