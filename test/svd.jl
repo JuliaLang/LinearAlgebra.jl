@@ -292,7 +292,7 @@ end
     @test B.U ≈ B32.U
     @test B.Vt ≈ B32.Vt
     @test B.S ≈ B32.S
-    C = Symmetric(A'A)
+    C = Symmetric(A'A + tril(A, -1))
     D = svd(C)
     D32 = svd(Symmetric(Float32.(C)))
     @test D isa SVD{Float16, Float16, Matrix{Float16}}
@@ -303,7 +303,7 @@ end
     @test D.Vt ≈ D32.Vt
     @test D.S ≈ D32.S
     A = randn(ComplexF16, 3, 3)
-    E = Hermitian(A'A)
+    E = Hermitian(A'A + tril(A, -1) + Diagonal(diag(A - A')))
     F = svd(E)
     F32 = svd(Hermitian(ComplexF32.(E)))
     @test F isa SVD{ComplexF16, Float16, Matrix{ComplexF16}, Vector{Float16}}
