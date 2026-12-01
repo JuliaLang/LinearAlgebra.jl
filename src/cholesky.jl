@@ -882,10 +882,7 @@ inv!(C::Cholesky{<:BlasFloat,<:StridedMatrix}) =
 inv(C::Cholesky{<:BlasFloat,<:StridedMatrix}) = inv!(copy(C))
 
 # the solve computes both triangles, which are each other's adjoint only up to rounding
-function inv(C::Union{Cholesky,CholeskyPivoted})
-    X = C \ I
-    return _symmetrize_diagonal!(copytri!(X, C.uplo, true), Hermitian(X, _sym_uplo(C.uplo)))
-end
+inv(C::Union{Cholesky,CholeskyPivoted}) = _hermitianpart!(C \ I)
 
 function inv(C::CholeskyPivoted{<:BlasFloat,<:StridedMatrix})
     ipiv = invperm(C.piv)

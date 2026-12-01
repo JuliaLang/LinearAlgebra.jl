@@ -1255,7 +1255,7 @@ ldiv!(B::BunchKaufman{<:Number}, R::AbstractVecOrMat) =
 function inv(B::BunchKaufman)
     X = B \ I
     issymmetric(B) && return copytri!(X, B.uplo)
-    return _symmetrize_diagonal!(copytri!(X, B.uplo, true), Hermitian(X, _sym_uplo(B.uplo)))
+    return _hermitianpart!(X)
 end
 
 # the arrays the factorization is stored in, for the aliasing checks (see `deepmightalias`)
