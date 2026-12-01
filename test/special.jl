@@ -82,7 +82,7 @@ Random.seed!(1)
     for newtype in [Diagonal, Bidiagonal, SymTridiagonal, UpperTriangular, Matrix]
         @test Matrix(convert(newtype, A)) == Matrix(A)
     end
-    A = UpperTriangular(triu(rand(n,n)))
+    A = UpperTriangular(rand(n, n))
     for newtype in [Diagonal, Bidiagonal, Tridiagonal, SymTridiagonal]
         @test_throws Union{ArgumentError,InexactError} convert(newtype,A)
     end
@@ -904,6 +904,17 @@ end
 @testset "opnorm of banded matrices with an invalid p" begin
     for A in (Bidiagonal([1.0, 2], [3.0], :U), Tridiagonal([1.0], [1.0, 2], [3.0]), SymTridiagonal([1.0, 2], [3.0]))
         @test_throws ArgumentError opnorm(A, 3)
+    end
+end
+
+@testset "accumulators over structured matrices" begin
+    D = Diagonal(rand(1:5, 3))
+    T = Tridiagonal(rand(1:5, 3), rand(1:5, 4), rand(1:5, 3))
+    for (A, M) in ((D, Matrix(D)), (T, Matrix(T)))
+        @test cumsum(A; dims=1) == cumsum(M; dims=1)
+        @test cumsum(A; dims=2) == cumsum(M; dims=2)
+        @test cumprod(A; dims=1) == cumprod(M; dims=1)
+        @test cumprod(A; dims=2) == cumprod(M; dims=2)
     end
 end
 

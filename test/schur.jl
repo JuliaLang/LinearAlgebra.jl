@@ -22,10 +22,13 @@ aimg  = randn(n,n)/2
     a = eltya == Int ? rand(1:7, n, n) : convert(Matrix{eltya}, eltya <: Complex ? complex.(areal, aimg) : areal)
     asym = a' + a                 # symmetric indefinite
     apd  = a' * a                 # symmetric positive-definite
-    for (a, asym, apd) in ((a, asym, apd),
-                           (view(a, 1:n, 1:n),
-                            view(asym, 1:n, 1:n),
-                            view(apd, 1:n, 1:n)))
+    # a parent of `Hermitian(asym)`, with entries of `a` where the wrapper ignores them
+    pherm = asym + tril(a, -1) + Diagonal(diag(a - a'))
+    for (a, asym, apd, pherm) in ((a, asym, apd, pherm),
+                                  (view(a, 1:n, 1:n),
+                                   view(asym, 1:n, 1:n),
+                                   view(apd, 1:n, 1:n),
+                                   view(pherm, 1:n, 1:n)))
         ε = εa = eps(abs(float(one(eltya))))
 
         d,v = eigen(a)
@@ -37,19 +40,19 @@ aimg  = randn(n,n)/2
         @test Array(f) ≈ a
         @test_throws FieldError f.A
 
-        sch, vecs, vals = schur(UpperTriangular(triu(a)))
+        sch, vecs, vals = schur(UpperTriangular(a))
         @test vecs*sch*vecs' ≈ triu(a)
-        sch, vecs, vals = schur(UnitUpperTriangular(triu(a)))
-        @test vecs*sch*vecs' ≈ UnitUpperTriangular(triu(a))
-        sch, vecs, vals = schur(LowerTriangular(tril(a)))
+        sch, vecs, vals = schur(UnitUpperTriangular(a))
+        @test vecs*sch*vecs' ≈ triu(a, 1) + I
+        sch, vecs, vals = schur(LowerTriangular(a))
         @test vecs*sch*vecs' ≈ tril(a)
         @test vals ≈ diag(sch)  # eigenvalues should match diag of Schur factor
-        sch, vecs, vals = schur(UnitLowerTriangular(tril(a)))
-        @test vecs*sch*vecs' ≈ UnitLowerTriangular(tril(a))
+        sch, vecs, vals = schur(UnitLowerTriangular(a))
+        @test vecs*sch*vecs' ≈ tril(a, -1) + I
         @test vals ≈ diag(sch)  # eigenvalues should match diag of Schur factor
-        sch, vecs, vals = schur(Hermitian(asym))
+        sch, vecs, vals = schur(Hermitian(pherm))
         @test vecs*sch*vecs' ≈ asym
-        sch, vecs, vals = schur(Symmetric(a + transpose(a)))
+        sch, vecs, vals = schur(Symmetric(a + transpose(a) + tril(a, -1)))
         @test vecs*sch*vecs' ≈ a + transpose(a)
         sch, vecs, vals = schur(Tridiagonal(a + transpose(a)))
         @test vecs*sch*vecs' ≈ Tridiagonal(a + transpose(a))

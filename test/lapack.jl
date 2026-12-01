@@ -30,17 +30,20 @@ using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
         end
         A = convert(Array{elty, 2}, A)
         Asym = A'A
-        vals, Z = LAPACK.syevr!('V', copy(Asym))
+        # a parent with entries of `A` in the ignored lower triangle, and the imaginary parts of
+        # its diagonal, which is not read for a Hermitian matrix
+        P = Asym + tril(A, -1) + Diagonal(diag(A - A'))
+        vals, Z = LAPACK.syevr!('V', copy(P))
         @test Z*(Diagonal(vals)*Z') ≈ Asym
         @test all(vals .> 0.0)
-        @test LAPACK.syevr!('N', 'V', 'U', copy(Asym), 0.0, 1.0, 4, 5, -1.0)[1] ≈ vals[vals .< 1.0]
-        @test LAPACK.syevr!('N', 'I', 'U', copy(Asym), 0.0, 1.0, 4, 5, -1.0)[1] ≈ vals[4:5]
-        @test vals ≈ LAPACK.syev!('N', 'U', copy(Asym))
-        @test vals ≈ LAPACK.syevd!('N', 'U', copy(Asym))
-        vals_test, Z_test = LAPACK.syev!('V', 'U', copy(Asym))
+        @test LAPACK.syevr!('N', 'V', 'U', copy(P), 0.0, 1.0, 4, 5, -1.0)[1] ≈ vals[vals .< 1.0]
+        @test LAPACK.syevr!('N', 'I', 'U', copy(P), 0.0, 1.0, 4, 5, -1.0)[1] ≈ vals[4:5]
+        @test vals ≈ LAPACK.syev!('N', 'U', copy(P))
+        @test vals ≈ LAPACK.syevd!('N', 'U', copy(P))
+        vals_test, Z_test = LAPACK.syev!('V', 'U', copy(P))
         @test vals_test ≈ vals
         @test Z_test*(Diagonal(vals)*Z_test') ≈ Asym
-        vals_test, Z_test = LAPACK.syevd!('V', 'U', copy(Asym))
+        vals_test, Z_test = LAPACK.syevd!('V', 'U', copy(P))
         @test vals_test ≈ vals
         @test Z_test*(Diagonal(vals)*Z_test') ≈ Asym
         @test_throws DimensionMismatch LAPACK.sygvd!(1, 'V', 'U', copy(Asym), zeros(elty, 6, 6))
@@ -595,7 +598,7 @@ end
         b = rand(elty, 10)
         c = A \ b
         cnd = cond(A)
-        b,A = LAPACK.sysv_rook!('U', A, b)
+        b,A = LAPACK.sysv_rook!('U', A + tril(rand(elty, 10, 10), -1), b)
         @test b ≈ c rtol=eps(cnd)
         temp = rand(elty,11)
         @test_throws DimensionMismatch LAPACK.sysv_rook!('U',A,temp)
@@ -730,7 +733,7 @@ end
         A = A + transpose(A) #symmetric!
         b = rand(elty,10)
         c = A \ b
-        b,A = LAPACK.sysv!('U',A,b)
+        b,A = LAPACK.sysv!('U', A + tril(rand(elty, 10, 10), -1), b)
         @test b ≈ c
         @test_throws DimensionMismatch LAPACK.sysv!('U',A,rand(elty,11))
         @test_throws ArgumentError LAPACK.sysv!('X',A,rand(elty,11))
@@ -744,7 +747,8 @@ end
         A = A + A' #hermitian!
         b = rand(elty,10)
         c = A \ b
-        b,A = LAPACK.hesv!('U',A,b)
+        G = rand(elty, 10, 10)
+        b,A = LAPACK.hesv!('U', A + tril(G, -1) + Diagonal(diag(G - G')), b)
         @test b ≈ c
         temp = rand(elty,11)
         @test_throws DimensionMismatch LAPACK.hesv!('U',A,temp)
@@ -753,7 +757,8 @@ end
         A = A + A' #hermitian!
         b = rand(elty,10)
         c = A \ b
-        b,A = LAPACK.hesv_rook!('U',A,b)
+        G = rand(elty, 10, 10)
+        b,A = LAPACK.hesv_rook!('U', A + tril(G, -1) + Diagonal(diag(G - G')), b)
         @test b ≈ c
         @test_throws DimensionMismatch LAPACK.hesv_rook!('U',A,temp)
         @test_throws ArgumentError LAPACK.hesv_rook!('X',A,temp)
@@ -812,7 +817,7 @@ end
         a = randn(elty, n, n)
         A = a'*a + I
         B = rand(elty, n, n)
-        D = copy(A)
+        D = A + tril(a, -1) + Diagonal(diag(a - a'))
         C = copy(B)
         D, C = LAPACK.posv!('U', D, C)
         @test A\B ≈ C rtol=cond(A)*eps(real(elty))

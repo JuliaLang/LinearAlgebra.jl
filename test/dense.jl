@@ -765,6 +765,12 @@ end
     Qd = [Quaternion(1.0, 0.5, -2.0, 0.3) zero(Quaternion{Float64})
           zero(Quaternion{Float64}) Quaternion(0.5, 0.0, -0.1, 0.2)]
     @test flat(cplx.(exp(Qd)::Matrix{Quaternion{Float64}})) ≈ exp(flat(cplx.(Qd)))
+    # blocks whose size is not part of their type, like matrices, which need not be square
+    block(m, n, i, j) = [(i == j && r == c ? 1.0 : 0.0) + (r + i) / (c + 2j) for r in 1:m, c in 1:n]
+    for sz in ((2, 2), (1, 2))
+        B = [block(sz[i], sz[j], i, j) for i in 1:2, j in 1:2]
+        @test flat(exp(B)::typeof(B)) ≈ exp(flat(B))
+    end
 end
 
 @testset "Matrix trigonometry" begin
@@ -1510,23 +1516,23 @@ end
     @test eltype(L) == eltype(T)
     # Real valued symmetric
     S =  (A -> (A+A')/2)(randn(N,N))
-    T = cbrt(Symmetric(S,:U))
+    T = cbrt(Symmetric(S + tril(randn(N, N), -1), :U))
     @test T*T*T ≈ S
     @test eltype(S) == eltype(T)
-    @test cbrt(Array(Symmetric(S,:U))) == T
+    @test cbrt(S) == T
     # Real valued symmetric
     S =  (A -> (A+A')/2)(randn(N,N))
-    T = cbrt(Symmetric(S,:L))
+    T = cbrt(Symmetric(S + triu(randn(N, N), 1), :L))
     @test T*T*T ≈ S
     @test eltype(S) == eltype(T)
     # Real valued Hermitian
     S =  (A -> (A+A')/2)(randn(N,N))
-    T = cbrt(Hermitian(S,:U))
+    T = cbrt(Hermitian(S + tril(randn(N, N), -1), :U))
     @test T*T*T ≈ S
     @test eltype(S) == eltype(T)
     # Real valued Hermitian
     S =  (A -> (A+A')/2)(randn(N,N))
-    T = cbrt(Hermitian(S,:L))
+    T = cbrt(Hermitian(S + triu(randn(N, N), 1), :L))
     @test T*T*T ≈ S
     @test eltype(S) == eltype(T)
     # Real valued arbitrary
