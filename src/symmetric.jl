@@ -840,13 +840,9 @@ function _psd_spectral_product(v, U)
     return Uv * Uv' # often faster than generic matmul by calling BLAS.herk
 end
 
-# wraps a product V * D * V', whose diagonal is real only up to rounding, so that it is exactly
-# real in the parent of a Hermitian result, which dense matrix functions copy
-function _spectralwrap(A, retmat)
-    W = wrappertype(A)(retmat)
-    _symmetrize_diagonal!(retmat, W)
-    return W
-end
+# a product V * D * V' is Hermitian only up to rounding; make its parent exactly Hermitian, which
+# dense matrix functions copy
+_spectralwrap(A, retmat) = wrappertype(A)(hermitianpart!(retmat))
 
 # Matrix functions
 ^(A::SymSymTri{<:Complex}, p::Integer) = sympow(A, p)
