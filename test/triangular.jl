@@ -15,6 +15,7 @@ isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 using Main.LinearAlgebraTestHelpers.SizedArrays
 using Main.LinearAlgebraTestHelpers.FillArrays
 using Main.LinearAlgebraTestHelpers.ImmutableArrays
+using Main.LinearAlgebraTestHelpers.Quaternions
 using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 n = 9
@@ -729,10 +730,18 @@ end
     end
 end
 
-@testset "generic product of a triangular matrix and its adjoint" begin
+@testset "generic product of a triangular matrix and its adjoint or transpose" begin
     M = [1/3 0 0 0; 2/7 3/11 0 0; 5/13 1/17 4/19 0; 3/23 7/29 2/31 5/37]
     L = LowerTriangular(ImmutableArray(M))
     @test ishermitian(L * L')
+    Z = LowerTriangular(Complex{BigFloat}.(reshape(1:16, 4, 4) .// 7 .+ im .* reshape(16:-1:1, 4, 4) .// 3))
+    MZ = Matrix(Z)
+    @test Z * transpose(Z) ≈ MZ * transpose(MZ)
+    @test issymmetric(Z * transpose(Z))
+    # quaternions do not commute, so the product with the transpose is not symmetric
+    Q = UpperTriangular([Quaternion(1.0, 2.0, 3.0, 4.0) Quaternion(0.5, -1.0, 2.0, 0.0); 0 Quaternion(2.0, 0.0, -1.0, 3.0)])
+    MQ = Matrix(Q)
+    @test Q * transpose(Q) ≈ MQ * transpose(MQ)
     # the same triangle of the same array, but not adjoints of each other
     P = ImmutableArray(copy(M'))
     U, V = UpperTriangular(P), UnitLowerTriangular(P')
