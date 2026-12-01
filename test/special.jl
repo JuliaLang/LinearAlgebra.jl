@@ -907,4 +907,15 @@ end
     end
 end
 
+@testset "accumulators over structured matrices" begin
+    D = Diagonal(rand(1:5, 3))
+    T = Tridiagonal(rand(1:5, 3), rand(1:5, 4), rand(1:5, 3))
+    for (A, M) in ((D, Matrix(D)), (T, Matrix(T)))
+        @test cumsum(A; dims=1) == cumsum(M; dims=1)
+        @test cumsum(A; dims=2) == cumsum(M; dims=2)
+        @test cumprod(A; dims=1) == cumprod(M; dims=1)
+        @test cumprod(A; dims=2) == cumprod(M; dims=2)
+    end
+end
+
 end # module TestSpecial
