@@ -837,14 +837,15 @@ function _generic_matmatmul_wrapped!(C, tA, tB, A, B, wA, wB, α, β)
 end
 
 """
-    generic_syrk!(C::StridedMatrix{T}, A::StridedVecOrMat{T}, conjugate::Bool, aat::Bool, α, β) where {T<:Number}
+    generic_syrk!(C::AbstractMatrix, A::AbstractVecOrMat, conjugate::Bool, aat::Bool, α, β)
 
 Computes syrk/herk for generic number types. If `conjugate` is false computes syrk, i.e.,
 ``A transpose(A) α + C β`` if `aat` is true, and ``transpose(A) A α + C β`` otherwise.
 If `conjugate` is true computes herk, i.e., ``A A' α + C β`` if `aat` is true, and
-``A' A α + C β`` otherwise. Only the upper triangular is computed.
+``A' A α + C β`` otherwise. Only the upper triangular is computed, and only the rows
+`_nzrows(A, k)` of column `k` of `A` are read.
 """
-function generic_syrk!(C::StridedMatrix{T}, A::StridedVecOrMat{T}, conjugate::Bool, aat::Bool, α, β) where {T<:Number}
+function generic_syrk!(C::AbstractMatrix, A::AbstractVecOrMat, conjugate::Bool, aat::Bool, α, β)
     require_one_based_indexing(C, A)
     nC = checksquare(C)
     m, n = size(A, 1), size(A, 2)
@@ -862,16 +863,17 @@ function generic_syrk!(C::StridedMatrix{T}, A::StridedVecOrMat{T}, conjugate::Bo
     (iszero(α) || isempty(A)) && return C
     @inbounds if !conjugate
         if aat
-            for k ∈ 1:n, j ∈ 1:m
+            for k ∈ 1:n, j ∈ _nzrows(A, k)
                 αA_jk = @stable_muladdmul MulAddMul(α, false)(A[j, k])
-                for i ∈ 1:j
+                for i ∈ _nzrows(A, k) ∩ (1:j)
                     C[i, j] = muladd(A[i, k], αA_jk, C[i, j])
                 end
             end
         else
             for j ∈ 1:n, i ∈ 1:j
-                temp = A[1, i] * A[1, j]
-                for k ∈ 2:m
+                r = _nzrows(A, i) ∩ _nzrows(A, j)
+                temp = A[first(r), i] * A[first(r), j]
+                for k ∈ first(r)+1:last(r)
                     temp = muladd(A[k, i], A[k, j], temp)
                 end
                 C[i, j] += @stable_muladdmul MulAddMul(α, false)(temp)
@@ -879,9 +881,9 @@ function generic_syrk!(C::StridedMatrix{T}, A::StridedVecOrMat{T}, conjugate::Bo
         end
     else
         if aat
-            for k ∈ 1:n, j ∈ 1:m
+            for k ∈ 1:n, j ∈ _nzrows(A, k)
                 αA_jk_bar = @stable_muladdmul MulAddMul(α, false)(conj(A[j, k]))
-                for i ∈ 1:j-1
+                for i ∈ _nzrows(A, k) ∩ (1:j-1)
                     C[i, j] = muladd(A[i, k], αA_jk_bar, C[i, j])
                 end
                 C[j, j] += @stable_muladdmul MulAddMul(α, false)(abs2(A[j, k]))
@@ -889,14 +891,16 @@ function generic_syrk!(C::StridedMatrix{T}, A::StridedVecOrMat{T}, conjugate::Bo
         else
             for j ∈ 1:n
                 for i ∈ 1:j-1
-                    temp = conj(A[1, i]) * A[1, j]
-                    for k ∈ 2:m
+                    r = _nzrows(A, i) ∩ _nzrows(A, j)
+                    temp = conj(A[first(r), i]) * A[first(r), j]
+                    for k ∈ first(r)+1:last(r)
                         temp = muladd(conj(A[k, i]), A[k, j], temp)
                     end
                     C[i, j] += @stable_muladdmul MulAddMul(α, false)(temp)
                 end
-                temp = abs2(A[1, j])
-                for k ∈ 2:m
+                r = _nzrows(A, j)
+                temp = abs2(A[first(r), j])
+                for k ∈ first(r)+1:last(r)
                     temp += abs2(A[k, j])
                 end
                 C[j, j] += @stable_muladdmul MulAddMul(α, false)(temp)
