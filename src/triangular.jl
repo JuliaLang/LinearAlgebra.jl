@@ -1197,8 +1197,36 @@ _trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::AbstractMatrix) =
     generic_trimatmul!(C, uplo_char(A), isunit_char(A), _wrapperop(parent(A)), _unwrap_at(parent(A)), B)
 _trimul!(C::AbstractMatrix, A::AbstractMatrix, B::UpperOrLowerTriangular) =
     generic_mattrimul!(C, uplo_char(B), isunit_char(B), _wrapperop(parent(B)), A, _unwrap_at(parent(B)))
-_trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::UpperOrLowerTriangular) =
+function _trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::UpperOrLowerTriangular)
+    _usetriherk(C, A, B) && return _triherk!(C, A, B)
     generic_trimatmul!(C, uplo_char(A), isunit_char(A), _wrapperop(parent(A)), _unwrap_at(parent(A)), B)
+end
+# The product of a triangular matrix and its adjoint is Hermitian, so only its upper triangle
+# is computed, as in `herk` for dense matrices. This is done unless BLAS applies, and unless the
+# factors have infinite or NaN entries, whose products with their zeros give NaN as in the dense
+# product.
+_adjparent(P) = nothing
+_adjparent(P::Adjoint) = parent(P)
+_usetriherk(C, A, B) = false
+# (one factor is the adjoint of the other if both refer to the same triangle of the same array)
+_usetriherk(C, A::UpperOrLowerTriangular{<:Number}, B::UpperOrLowerTriangular{<:Number}) =
+    uplo_char(A) == uplo_char(B) && isunit_char(A) == isunit_char(B) &&
+        (_adjparent(parent(B)) === parent(A) || _adjparent(parent(A)) === parent(B)) && all(isfinite, A)
+_usetriherk(C::StridedMatrix{T}, A::UpperOrLowerTriangular{T,<:StridedMaybeAdjOrTransMat},
+    B::UpperOrLowerTriangular{T,<:StridedMaybeAdjOrTransMat}) where {T<:BlasFloat} = false
+function _triherk!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::UpperOrLowerTriangular)
+    require_one_based_indexing(C, A, B)
+    matmul_size_check(size(C), size(A), size(B))
+    @inbounds for j in axes(B, 2), i in firstindex(A, 1):j
+        r = _nzcols(A, i) ∩ _nzrows(B, j)
+        Cij = A[i, first(r)] * B[first(r), j]
+        for k in first(r)+1:last(r)
+            Cij += A[i,k] * B[k,j]
+        end
+        C[i,j] = i == j ? _hermitianpart(Cij) : Cij
+    end
+    return copytri!(C, 'U', true)
+end
 # disambiguation with AbstractTriangular
 _trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::AbstractTriangular) =
     generic_trimatmul!(C, uplo_char(A), isunit_char(A), _wrapperop(parent(A)), _unwrap_at(parent(A)), B)
@@ -1509,6 +1537,8 @@ _oneunit(::Nothing, A, i) = oneunit(A[i,i])
 _nzrows(B, j) = firstindex(B, 1):lastindex(B, 1)
 _nzrows(B::UpperOrUnitUpperTriangular, j) = firstindex(B, 1):j
 _nzrows(B::LowerOrUnitLowerTriangular, j) = j:lastindex(B, 1)
+_nzcols(A::UpperOrUnitUpperTriangular, i) = i:lastindex(A, 2)
+_nzcols(A::LowerOrUnitLowerTriangular, i) = firstindex(A, 2):i
 _skipzeros(A, uploc, unit, B) = false
 function _skipzeros(A::AbstractMatrix{<:Number}, uploc, unit, ::UpperOrLowerTriangular)
     for j in axes(A, 2), i in (uploc == 'U' ? (firstindex(A, 1):j - unit) : (j + unit:lastindex(A, 1)))
