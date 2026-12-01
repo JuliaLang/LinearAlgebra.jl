@@ -1247,13 +1247,29 @@ for (TA, TB) in ((:AbstractTriangular, :AbstractMatrix),
                 )
     @eval @inline function _mul!(C::AbstractMatrix, A::$TA, B::$TB, alpha::Number, beta::Number)
         matmul_size_check(size(C), size(A), size(B))
-        if isone(alpha) && iszero(beta)
+        if isone(alpha) && iszero(beta) && (_prefer_trimul(C, A, B) || deepmightalias(C, A) || deepmightalias(C, B))
             return _trimul!(C, A, B)
         else
             return generic_matmatmul_NN!(C, A, B, alpha, beta)
         end
     end
 end
+
+# The generic matmul kernel skips the zero triangle through `nzrows`/`nzcols`, so `_trimul!` is
+# preferred only where it calls BLAS, for a triangular destination, and for triangular types
+# without `nzrows`/`nzcols` methods.
+_prefer_trimul(C, A, B) = _prefer_trimul(C, A) || _prefer_trimul(C, B)
+_prefer_trimul(C::UpperOrLowerTriangular, A, B) = true
+_prefer_trimul(C, A::AbstractMatrix) = false
+_prefer_trimul(C, A::AbstractTriangular) = true
+_prefer_trimul(C, A::UpperOrLowerTriangular) = false
+_prefer_trimul(C::StridedMatrix{T}, A::UpperOrLowerTriangular{T,<:StridedMaybeAdjOrTransMat{T}}) where {T<:BlasFloat} = true
+
+nzrows(A::UpperOrUnitUpperTriangular, col) = firstindex(A, 1):col
+nzrows(A::LowerOrUnitLowerTriangular, col) = col:lastindex(A, 1)
+nzcols(A::UpperOrUnitUpperTriangular, row) = row:lastindex(A, 2)
+nzcols(A::LowerOrUnitLowerTriangular, row) = firstindex(A, 2):row
+@propagate_inbounds _nzgetindex(A::Union{UpperTriangular, LowerTriangular}, i, j) = parent(A)[i, j]
 
 generic_matmatmul_NN!(C, A, B, alpha, beta) = mul!(C, 'N', 'N', A, B, alpha, beta)
 # Optimization for strided matrices, where we know that _generic_matmatmul! will be taken
@@ -1262,6 +1278,15 @@ for (TA, TB) in ((:UpperOrLowerTriangularStrided, :StridedMatrix),
                     (:UpperOrLowerTriangularStrided, :UpperOrLowerTriangularStrided)
                 )
     @eval generic_matmatmul_NN!(C, A::$TA, B::$TB, alpha, beta) = _generic_matmatmul!(C, A, B, alpha, beta)
+end
+# The generic kernel reads the left factor along its columns, or, for an adjoint or transpose,
+# along the columns of its parent. A triangle of an adjoint is therefore passed as an adjoint of a triangle.
+generic_matmatmul_NN!(C, A::UpperOrLowerTriangular{<:Any,<:AdjOrTrans{<:Any,<:StridedMatrix}}, B::AbstractMatrix, alpha, beta) =
+    _generic_matmatmul!(C, _adjtrans_outer(A), B, alpha, beta)
+for (T, Tt) in ((:UpperTriangular, :LowerTriangular), (:LowerTriangular, :UpperTriangular),
+                (:UnitUpperTriangular, :UnitLowerTriangular), (:UnitLowerTriangular, :UnitUpperTriangular)),
+        W in (:Adjoint, :Transpose)
+    @eval _adjtrans_outer(A::$T{<:Any,<:$W}) = $W($Tt(parent(parent(A))))
 end
 
 ldiv!(C::AbstractVecOrMat, A::AbstractTriangular, B::AbstractVecOrMat) =

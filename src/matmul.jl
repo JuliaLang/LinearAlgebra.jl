@@ -1430,6 +1430,10 @@ __generic_matmatmul!(C, A::Union{Adjoint, Transpose}, B, alpha, beta, ::Val{true
 __generic_matmatmul!(C, A, B, alpha, beta, ::Val{true}) = _generic_matmatmul_nonadjtrans!(C, A, B, alpha, beta)
 __generic_matmatmul!(C, A, B, alpha, beta, ::Val{false}) = _generic_matmatmul_generic!(C, A, B, alpha, beta)
 
+# `A[i,j]` for an index that `nzrows`/`nzcols` lists
+@propagate_inbounds _nzgetindex(A, i, j) = A[i, j]
+@propagate_inbounds _nzgetindex(A::AdjOrTransAbsMat, i, j) = _wrapperop(A)(_nzgetindex(parent(A), j, i))
+
 function _generic_matmatmul_nonadjtrans!(C, A, B, alpha, beta)
     # _rmul_or_fill!(C, beta) spelled out more carefully to allow for zero-less eltypes
     if (!iszero(beta) || isempty(A) || isempty(B)) # return C*beta
@@ -1448,10 +1452,10 @@ function _generic_matmatmul_nonadjtrans!(C, A, B, alpha, beta)
     (iszero(alpha) || isempty(A) || isempty(B)) && return C
     @inbounds for n in axes(B, 2), k in nzrows(B, n)
         # Balpha = B[k,n] * alpha, but we skip the multiplication in case isone(alpha)
-        Balpha = @stable_muladdmul MulAddMul(alpha, false)(B[k,n])
+        Balpha = @stable_muladdmul MulAddMul(alpha, false)(_nzgetindex(B, k, n))
         !ismissing(Balpha) && iszero(Balpha) && continue
         @simd for m in nzrows(A, k)
-            C[m,n] = muladd(A[m,k], Balpha, C[m,n])
+            C[m,n] = muladd(_nzgetindex(A, m, k), Balpha, C[m,n])
         end
     end
     C
@@ -1499,7 +1503,7 @@ function _generic_matmatmul_generic!(C, A, B, alpha, beta)
         z2 = zero(A[i, a1]*B[b1, j] + A[i, a1]*B[b1, j])
         Ctmp = convert(promote_type(eltype(C), typeof(z2)), z2)
         @simd for k in intersect(nzcols(A, i), nzrows(B, j))
-            Ctmp = muladd(A[i, k], B[k, j], Ctmp)
+            Ctmp = muladd(_nzgetindex(A, i, k), _nzgetindex(B, k, j), Ctmp)
         end
         @stable_muladdmul _modify!(MulAddMul(alpha,beta), Ctmp, C, (i,j))
     end

@@ -19,3 +19,6 @@ nzrows(A::AbstractVector, col) = col == 1 ? nonzeroinds(A) : throw(BoundsError(A
 Return an iterable collection of the column indices of the nonzero entries in row `row` of the matrix `A`.
 """
 nzcols(A, row) = axes(A, 2)
+
+nzrows(A::AdjOrTransAbsMat, col) = nzcols(parent(A), col)
+nzcols(A::AdjOrTransAbsMat, row) = nzrows(parent(A), row)
