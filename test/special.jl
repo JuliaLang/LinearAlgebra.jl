@@ -913,7 +913,8 @@ end
     for (A, M) in ((D, Matrix(D)), (T, Matrix(T)))
         @test cumsum(A; dims=1) == cumsum(M; dims=1)
         @test cumsum(A; dims=2) == cumsum(M; dims=2)
-        @test cumprod(A; dims=1) == cumprod(A; dims=2) == cumprod(M; dims=1)
+        @test cumprod(A; dims=1) == cumprod(M; dims=1)
+        @test cumprod(A; dims=2) == cumprod(M; dims=2)
     end
 end
 
