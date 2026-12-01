@@ -1215,17 +1215,8 @@ _usetriherk(C, A::UpperOrLowerTriangular{<:Number}, B::UpperOrLowerTriangular{<:
 _usetriherk(C::StridedMatrix{T}, A::UpperOrLowerTriangular{T,<:StridedMaybeAdjOrTransMat},
     B::UpperOrLowerTriangular{T,<:StridedMaybeAdjOrTransMat}) where {T<:BlasFloat} = false
 function _triherk!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::UpperOrLowerTriangular)
-    require_one_based_indexing(C, A, B)
-    matmul_size_check(size(C), size(A), size(B))
-    @inbounds for j in axes(B, 2), i in firstindex(A, 1):j
-        r = _nzcols(A, i) ∩ _nzrows(B, j)
-        Cij = A[i, first(r)] * B[first(r), j]
-        for k in first(r)+1:last(r)
-            Cij += A[i,k] * B[k,j]
-        end
-        C[i,j] = i == j ? _hermitianpart(Cij) : Cij
-    end
-    return copytri!(C, 'U', true)
+    aat = _adjparent(parent(B)) === parent(A)
+    return copytri!(generic_syrk!(C, aat ? A : B, true, aat, true, false), 'U', true)
 end
 # disambiguation with AbstractTriangular
 _trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::AbstractTriangular) =
@@ -1537,8 +1528,6 @@ _oneunit(::Nothing, A, i) = oneunit(A[i,i])
 _nzrows(B, j) = firstindex(B, 1):lastindex(B, 1)
 _nzrows(B::UpperOrUnitUpperTriangular, j) = firstindex(B, 1):j
 _nzrows(B::LowerOrUnitLowerTriangular, j) = j:lastindex(B, 1)
-_nzcols(A::UpperOrUnitUpperTriangular, i) = i:lastindex(A, 2)
-_nzcols(A::LowerOrUnitLowerTriangular, i) = firstindex(A, 2):i
 _skipzeros(A, uploc, unit, B) = false
 function _skipzeros(A::AbstractMatrix{<:Number}, uploc, unit, ::UpperOrLowerTriangular)
     for j in axes(A, 2), i in (uploc == 'U' ? (firstindex(A, 1):j - unit) : (j + unit:lastindex(A, 1)))
