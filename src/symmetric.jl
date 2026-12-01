@@ -842,7 +842,7 @@ end
 
 # a product V * D * V' is Hermitian only up to rounding; make its parent exactly Hermitian, which
 # dense matrix functions copy
-_spectralwrap(A, retmat) = wrappertype(A)(hermitianpart!(retmat))
+_spectralwrap(A, retmat) = wrappertype(A)(_hermitianpart!(retmat))
 
 # Matrix functions
 ^(A::SymSymTri{<:Complex}, p::Integer) = sympow(A, p)
