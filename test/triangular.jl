@@ -729,6 +729,19 @@ end
     end
 end
 
+@testset "generic product of a triangular matrix and its adjoint" begin
+    M = [1/3 0 0 0; 2/7 3/11 0 0; 5/13 1/17 4/19 0; 3/23 7/29 2/31 5/37]
+    L = LowerTriangular(ImmutableArray(M))
+    @test ishermitian(L * L')
+    # the same triangle of the same array, but not adjoints of each other
+    P = ImmutableArray(copy(M'))
+    U, V = UpperTriangular(P), UnitLowerTriangular(P')
+    @test U * V ≈ Matrix(U) * Matrix(V)
+    # an infinite entry meets the zeros of the other factor, as in the dense product
+    X = UpperTriangular(big.([2.0 1 Inf 1; 0 3 1 2; 0 0 4 1; 0 0 0 5]))
+    @test isnan((X * X')[1, 4])
+end
+
 @testset "eigvecs for AbstractTriangular" begin
     S = SizedArrays.SizedArray{(3,3)}(reshape(1:9,3,3))
     for T in (UpperTriangular, UnitUpperTriangular,
