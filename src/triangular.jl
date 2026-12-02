@@ -1517,35 +1517,29 @@ function _trimatmul_bycols!(C, upper::Bool, unit::Bool, f::F, A, B) where {F}
     end
     return C
 end
+# C = f.(transpose(A)) * B, with A upper or lower triangular, through inner products along the
+# columns of A. The entries of a column of C are computed in an order that reads each entry of B
+# before it is overwritten, so that C may be B.
+function _trimatmul_bydots!(C, upper::Bool, unit::Bool, f::F, A, B) where {F}
+    oA = _oneunit(eltype(A))
+    @inbounds for j in axes(B,2), i in (upper ? (lastindex(B,1):-1:firstindex(B,1)) : (firstindex(B,1):1:lastindex(B,1)))
+        Cij = (unit ? _oneunit(oA, A, i) : f(A[i,i])) * B[i,j]
+        for k in (upper ? (firstindex(B,1):i - 1) : (i + 1:lastindex(B,1)))
+            Cij += f(A[k,i]) * B[k,j]
+        end
+        C[i,j] = Cij
+    end
+    return C
+end
 function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
     require_one_based_indexing(C, A, B)
     matmul_size_check(size(C), size(A), size(B))
-    oA = _oneunit(eltype(A))
-    unit = isunitc == 'U'
+    upper, unit = uploc == 'U', isunitc == 'U'
     if tfun === identity
-        _trimatmul_bycols!(C, uploc == 'U', unit, identity, A, B)
-    elseif uploc == 'U' # tfun in (transpose, adjoint)
-        @inbounds for j in axes(B,2)
-            for i in reverse(axes(B,1))
-                Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                for k in firstindex(B,1):i - 1
-                    Cij += tfun(A[k,i]) * B[k,j]
-                end
-                C[i,j] = Cij
-            end
-        end
-    else # uploc == 'L', tfun in (transpose, adjoint)
-        @inbounds for j in axes(B,2)
-            for i in axes(A,2)
-                Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                for k in i + 1:lastindex(B,1)
-                    Cij += tfun(A[k,i]) * B[k,j]
-                end
-                C[i,j] = Cij
-            end
-        end
+        return _trimatmul_bycols!(C, upper, unit, identity, A, B)
+    else # tfun in (transpose, adjoint)
+        return _trimatmul_bydots!(C, upper, unit, tfun, A, B)
     end
-    return C
 end
 # conjugate cases
 function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA::AdjOrTrans, B::AbstractVecOrMat)
