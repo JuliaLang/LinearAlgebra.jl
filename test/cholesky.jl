@@ -642,6 +642,13 @@ end
     @test Matrix(cholesky(C)) ≈ C
 end
 
+@testset "inverse of a generic Cholesky factorization is Hermitian" begin
+    A = Complex{BigFloat}[4 1+im 0; 1-im 3 2im; 0 -2im 5]
+    for uplo in (:U, :L), pivot in (NoPivot(), RowMaximum())
+        @test ishermitian(inv(cholesky(Hermitian(A, uplo), pivot)))
+    end
+end
+
 @testset "non-real diagonal of the parent of a quaternion Hermitian matrix" begin
     Q(s, i = 0.0, j = 0.0, k = 0.0) = Quaternion(s, i, j, k)
     b = Q(2.0, 0.0, 1.0)

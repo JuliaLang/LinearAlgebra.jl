@@ -881,6 +881,9 @@ inv!(C::Cholesky{<:BlasFloat,<:StridedMatrix}) =
 
 inv(C::Cholesky{<:BlasFloat,<:StridedMatrix}) = inv!(copy(C))
 
+# the solve computes both triangles, which are each other's adjoint only up to rounding
+inv(C::Union{Cholesky,CholeskyPivoted}) = _hermitianpart!(C \ I)
+
 function inv(C::CholeskyPivoted{<:BlasFloat,<:StridedMatrix})
     ipiv = invperm(C.piv)
     copytri!(LAPACK.potri!(C.uplo, copy(C.factors)), C.uplo, true)[ipiv, ipiv]
