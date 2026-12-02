@@ -1534,38 +1534,33 @@ function _trimatmul_bycols!(C, upper::Bool, unit::Bool, f::F, A, B, skipB::Bool)
     end
     return C
 end
-function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
-    require_one_based_indexing(C, A, B)
-    matmul_size_check(size(C), size(A), size(B))
+# C = f.(transpose(A)) * B, with A upper or lower triangular, through inner products along the
+# columns of A. The entries of a column of C are computed in an order that reads each entry of B
+# before it is overwritten, so that C may be B.
+function _trimatmul_bydots!(C, upper::Bool, unit::Bool, f::F, A, B, skipB::Bool) where {F}
     oA = _oneunit(eltype(A))
-    unit = isunitc == 'U'
-    skipB = _skipzeros(A, uploc, unit, B)
-    if tfun === identity
-        _trimatmul_bycols!(C, uploc == 'U', unit, identity, A, B, skipB)
-    elseif uploc == 'U' # tfun in (transpose, adjoint)
-        @inbounds for j in axes(B,2)
-            rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
-            for i in reverse(axes(B,1))
-                Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                for k in (firstindex(B,1):i - 1) ∩ rB
-                    Cij += tfun(A[k,i]) * B[k,j]
-                end
-                C[i,j] = Cij
+    @inbounds for j in axes(B,2)
+        rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
+        for i in (upper ? (lastindex(B,1):-1:firstindex(B,1)) : (firstindex(B,1):1:lastindex(B,1)))
+            Cij = (unit ? _oneunit(oA, A, i) : f(A[i,i])) * B[i,j]
+            for k in (upper ? (firstindex(B,1):i - 1) : (i + 1:lastindex(B,1))) ∩ rB
+                Cij += f(A[k,i]) * B[k,j]
             end
-        end
-    else # uploc == 'L', tfun in (transpose, adjoint)
-        @inbounds for j in axes(B,2)
-            rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
-            for i in axes(A,2)
-                Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                for k in (i + 1:lastindex(B,1)) ∩ rB
-                    Cij += tfun(A[k,i]) * B[k,j]
-                end
-                C[i,j] = Cij
-            end
+            C[i,j] = Cij
         end
     end
     return C
+end
+function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
+    require_one_based_indexing(C, A, B)
+    matmul_size_check(size(C), size(A), size(B))
+    upper, unit = uploc == 'U', isunitc == 'U'
+    skipB = _skipzeros(A, uploc, unit, B)
+    if tfun === identity
+        return _trimatmul_bycols!(C, upper, unit, identity, A, B, skipB)
+    else # tfun in (transpose, adjoint)
+        return _trimatmul_bydots!(C, upper, unit, tfun, A, B, skipB)
+    end
 end
 # conjugate cases
 function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA::AdjOrTrans, B::AbstractVecOrMat)
