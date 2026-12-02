@@ -141,11 +141,6 @@ end
 end
 @noinline throw_mul_aliasing() =
     throw(ArgumentError("output array must not be aliased with an input array"))
-# without exceptions, for kernels that apply neither factor in place, e.g. in SparseArrays
-@inline function check_mul_aliasing(C, A, B)
-    (_mightalias(C, A) || _mightalias(C, B)) && throw_mul_aliasing()
-    return nothing
-end
 # whether `C` may share memory with the factor `X`, if the other factor is applied in place
 _mul_mayalias(C, X, inplace::Bool, β) = inplace && !_isstructured(C) && X isa AbstractArray &&
     (_isinplace(C, X) || iszero(β) && promote_type(eltype(X), eltype(C)) === eltype(C))
@@ -217,11 +212,6 @@ still reading `A`, e.g., `lmul!(A, Y)`, `ldiv!(A, Y)` or `ldiv!(Y, A, B)`.
 end
 @noinline throw_inplace_aliasing() =
     throw(ArgumentError("the array that is overwritten must not share memory with the other operand"))
-# internal names that SparseArrays extends and calls
-const _aliasparts = aliasparts
-const _mightalias = deepmightalias
-const check_inplace_aliasing = checkaliasing
-const check_q_aliasing = checkaliasing
 
 """
     LinearAlgebra.checkoverlap(Y, B)
