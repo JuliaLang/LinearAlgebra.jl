@@ -111,6 +111,55 @@ Return an object representing the current `libblastrampoline` configuration.
 """
 get_config() = lbt_get_config()
 
+# A BLAS library that provides `openblas_set_thread_cancel_flag` polls the byte it
+# designates for the calling thread during long operations, and abandons them once it is
+# nonzero. The byte designated here is the cancellation flag of the token governing the
+# calling task (see `Base.pointer_from_cancellation_token`). An abandoned call leaves
+# garbage in its output, which the cancellation check after the call keeps from escaping.
+
+# The flag setter of the library backing the level-3 calls, `C_NULL` if it has none, or
+# `_CANCEL_UNKNOWN` until looked up.
+const _CANCEL_UNKNOWN = Ptr{Cvoid}(typemax(UInt))
+global _cancel_flag_setter::Ptr{Cvoid} = _CANCEL_UNKNOWN
+
+function _find_cancel_flag_setter()
+    lib = lbt_find_backing_library("dgemm_", USE_BLAS64 ? :ilp64 : :lp64)
+    setter = lib === nothing ? C_NULL :
+        Libdl.dlsym_e(lib.handle, Symbol(:openblas_set_thread_cancel_flag, lib.suffix))
+    @atomic :monotonic BLAS._cancel_flag_setter = setter
+    return setter
+end
+
+# Smaller operations (in multiply-adds) finish before a cancellation could cut them short.
+const _CANCELLABLE_MIN_FMAS = 1 << 24
+
+# Evaluate `call`, a BLAS call of `fmas` multiply-adds, so that it is abandoned once the
+# cancellation source governing the task is cancelled, and throw if it was. The flag is
+# designated per thread, so the designation must not span a yield point; it restores the
+# previous one, so it nests.
+macro _cancellable(fmas, call)
+    call = esc(call)
+    quote
+        local tok = $(esc(fmas)) < _CANCELLABLE_MIN_FMAS ? nothing : Base.default_cancel_token()
+        local setter = tok === nothing ? C_NULL : @atomic :monotonic BLAS._cancel_flag_setter
+        setter == _CANCEL_UNKNOWN && (setter = _find_cancel_flag_setter())
+        if setter == C_NULL
+            $call
+        else
+            GC.@preserve tok begin
+                local old = ccall(setter, Ptr{UInt8}, (Ptr{UInt8},), Base.pointer_from_cancellation_token(tok))
+                try
+                    $call
+                finally
+                    ccall(setter, Ptr{UInt8}, (Ptr{UInt8},), old)
+                end
+            end
+        end
+        Base.checkcancel(tok)
+        nothing
+    end
+end
+
 if USE_BLAS64
     macro blasfunc(x)
         return Expr(:quote, Symbol(x, "64_"))
@@ -1696,11 +1745,13 @@ for (gemm, elty) in
             chkstride1(A)
             chkstride1(B)
             chkstride1(C)
-            @ccall libblastrampoline.$fname(
+            @_cancellable Float64(m) * n * ka begin
+                @ccall libblastrampoline.$fname(
                     transA::Ref{UInt8}, transB::Ref{UInt8}, m::Ref{BlasInt}, n::Ref{BlasInt},
                     ka::Ref{BlasInt}, alpha::Ref{$elty}, A::Ptr{$elty}, max(1,stride(A,2))::Ref{BlasInt},
                     B::Ptr{$elty}, max(1,stride(B,2))::Ref{BlasInt}, beta::Ref{$elty}, C::Ptr{$elty},
                     max(1,stride(C,2))::Ref{BlasInt}, 1::Clong, 1::Clong)::Cvoid
+            end
             C
         end
         function gemm(transA::AbstractChar, transB::AbstractChar, alpha::($elty), A::AbstractMatrix{$elty}, B::AbstractMatrix{$elty})
@@ -1773,11 +1824,13 @@ for (mfname, elty) in ((:dsymm_,:Float64),
             chkstride1(A)
             chkstride1(B)
             chkstride1(C)
-            @ccall libblastrampoline.$fname(
+            @_cancellable Float64(m) * n * j begin
+                @ccall libblastrampoline.$fname(
                     side::Ref{UInt8}, uplo::Ref{UInt8}, m::Ref{BlasInt}, n::Ref{BlasInt},
                     alpha::Ref{$elty}, A::Ptr{$elty}, max(1,stride(A,2))::Ref{BlasInt}, B::Ptr{$elty},
                     max(1,stride(B,2))::Ref{BlasInt}, beta::Ref{$elty}, C::Ptr{$elty}, max(1,stride(C,2))::Ref{BlasInt},
                     1::Clong, 1::Clong)::Cvoid
+            end
             C
         end
         function symm(side::AbstractChar, uplo::AbstractChar, alpha::($elty), A::AbstractMatrix{$elty}, B::AbstractMatrix{$elty})
@@ -1860,11 +1913,13 @@ for (mfname, elty) in ((:zhemm_,:ComplexF64),
             chkstride1(A)
             chkstride1(B)
             chkstride1(C)
-            @ccall libblastrampoline.$fname(
+            @_cancellable Float64(m) * n * j begin
+                @ccall libblastrampoline.$fname(
                     side::Ref{UInt8}, uplo::Ref{UInt8}, m::Ref{BlasInt}, n::Ref{BlasInt},
                     alpha::Ref{$elty}, A::Ptr{$elty}, max(1,stride(A,2))::Ref{BlasInt}, B::Ptr{$elty},
                     max(1,stride(B,2))::Ref{BlasInt}, beta::Ref{$elty}, C::Ptr{$elty}, max(1,stride(C,2))::Ref{BlasInt},
                     1::Clong, 1::Clong)::Cvoid
+            end
             C
         end
         function hemm(side::AbstractChar, uplo::AbstractChar, alpha::($elty), A::AbstractMatrix{$elty}, B::AbstractMatrix{$elty})
