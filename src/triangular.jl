@@ -1684,15 +1684,34 @@ _ustrip(a::AbstractArray) = _ustrip.(a)
 # in the transpose and conjugate transpose naive substitution variants,
 # accumulating in z rather than b[j,k] significantly improves performance as of Dec 2015
 
+# The rows in which column `j` of `B`, and the columns in which row `i` of `A`, may be nonzero. A
+# solution vanishes ahead of the first nonzero of the right hand side in the order of the solve, and
+# the kernels skip the products with these zeros. They only do so if the triangle of the divisor is
+# finite, as otherwise these products give NaN, as in the dense solve.
+_nzrows(B, j) = firstindex(B, 1):lastindex(B, 1)
+_nzrows(B::UpperOrUnitUpperTriangular, j) = firstindex(B, 1):j
+_nzrows(B::LowerOrUnitLowerTriangular, j) = j:lastindex(B, 1)
+_nzcols(A, i) = firstindex(A, 2):lastindex(A, 2)
+_nzcols(A::UpperOrUnitUpperTriangular, i) = i:lastindex(A, 2)
+_nzcols(A::LowerOrUnitLowerTriangular, i) = firstindex(A, 2):i
+_skipzeros(A, uploc, unit, B) = false
+function _skipzeros(A::AbstractMatrix{<:Number}, uploc, unit, ::UpperOrLowerTriangular)
+    for j in axes(A, 2), i in (uploc == 'U' ? (firstindex(A, 1):j - unit) : (j + unit:lastindex(A, 1)))
+        isfinite(A[i,j]) || return false
+    end
+    return true
+end
+
 # C = f.(A) \ B, with A upper or lower triangular, through updates of whole columns of C. The
 # first pivot is solved from B, and its update converts the rest of the column of C to the units
 # of the solution. The pivots are solved in an order that reads each entry of B before it is
 # overwritten, so that C may be B.
-function _trimatdiv_bycols!(C, upper::Bool, unit::Bool, f::F, A, B) where {F}
+function _trimatdiv_bycols!(C, upper::Bool, unit::Bool, f::F, A, B, skip::Bool) where {F}
     oA = _oneunit(eltype(A))
     js = upper ? (lastindex(B,1):-1:firstindex(B,1)) : (firstindex(B,1):1:lastindex(B,1))
     isempty(js) && return C
     @inbounds for k in axes(B,2)
+        rB = skip ? _nzrows(B, k) : (firstindex(B,1):lastindex(B,1))
         j = first(js)
         unit || (iszero(A[j,j]) && throw(SingularException(j)))
         Cj = C[j,k] = (unit ? _oneunit(oA, A, j) : f(A[j,j])) \ B[j,k]
@@ -1705,6 +1724,7 @@ function _trimatdiv_bycols!(C, upper::Bool, unit::Bool, f::F, A, B) where {F}
                 iszero(ajj) && throw(SingularException(j))
                 C[j,k] = _ustrip(ajj) \ C[j,k]
             end
+            (upper ? j > last(rB) : j < first(rB)) && continue
             Cj = C[j,k]
             for i in (upper ? (firstindex(B,1):j - 1) : (j + 1:lastindex(B,1)))
                 C[i,k] -= _ustrip(f(A[i,j])) * Cj
@@ -1716,15 +1736,18 @@ end
 # C = f.(transpose(A)) \ B, with A upper or lower triangular, through inner products along the
 # columns of A. The entries of a column of C are solved in an order that reads each entry of B
 # before it is overwritten, so that C may be B.
-function _trimatdiv_bydots!(C, upper::Bool, unit::Bool, f::F, A, B) where {F}
+function _trimatdiv_bydots!(C, upper::Bool, unit::Bool, f::F, A, B, skip::Bool) where {F}
     oA = _oneunit(eltype(A))
-    @inbounds for k in axes(B,2), j in (upper ? (firstindex(B,1):1:lastindex(B,1)) : (lastindex(B,1):-1:firstindex(B,1)))
-        unit || (iszero(A[j,j]) && throw(SingularException(j)))
-        Bj = B[j,k]
-        for i in (upper ? (firstindex(A,1):j - 1) : (j + 1:lastindex(A,1)))
-            Bj -= f(A[i,j]) * C[i,k]
+    @inbounds for k in axes(B,2)
+        rB = skip ? _nzrows(B, k) : (firstindex(B,1):lastindex(B,1))
+        for j in (upper ? (firstindex(B,1):1:lastindex(B,1)) : (lastindex(B,1):-1:firstindex(B,1)))
+            unit || (iszero(A[j,j]) && throw(SingularException(j)))
+            Bj = B[j,k]
+            for i in (upper ? (first(rB):j - 1) : (j + 1:last(rB)))
+                Bj -= f(A[i,j]) * C[i,k]
+            end
+            C[j,k] = (unit ? _oneunit(oA, A, j) : f(A[j,j])) \ Bj
         end
-        C[j,k] = (unit ? _oneunit(oA, A, j) : f(A[j,j])) \ Bj
     end
     return C
 end
@@ -1740,10 +1763,11 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::Abs
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of right hand side, $(size(B))"))
     end
     upper, unit = uploc == 'U', isunitc == 'U'
+    skip = _skipzeros(A, uploc, unit, B)
     if tfun === identity
-        return _trimatdiv_bycols!(C, upper, unit, identity, A, B)
+        return _trimatdiv_bycols!(C, upper, unit, identity, A, B, skip)
     else # tfun in (adjoint, transpose)
-        return _trimatdiv_bydots!(C, upper, unit, tfun, A, B)
+        return _trimatdiv_bydots!(C, upper, unit, tfun, A, B, skip)
     end
 end
 # conjugate cases
@@ -1759,21 +1783,25 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
     if size(C) != size(B)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of right hand side, $(size(B))"))
     end
-    return _trimatdiv_bycols!(C, uploc == 'U', isunitc == 'U', conj, A, B)
+    unit = isunitc == 'U'
+    return _trimatdiv_bycols!(C, uploc == 'U', unit, conj, A, B, _skipzeros(A, uploc, unit, B))
 end
 
 # C = A / T, with T[k,j] = f(B[k,j]) (or f(B[j,k]) if `trans`) upper or lower triangular, through
 # inner products along the rows of C. The entries of a row of C are solved in an order that reads
 # each entry of A before it is overwritten, so that C may be A.
-function _mattridiv_bydots!(C, upper::Bool, unit::Bool, f::F, trans::Bool, A, B) where {F}
+function _mattridiv_bydots!(C, upper::Bool, unit::Bool, f::F, trans::Bool, A, B, skip::Bool) where {F}
     oB = _oneunit(eltype(B))
-    @inbounds for i in axes(A,1), j in (upper ? (firstindex(A,2):1:lastindex(A,2)) : (lastindex(A,2):-1:firstindex(A,2)))
-        Aij = A[i,j]
-        for k in (upper ? (firstindex(B,1):j - 1) : (j + 1:lastindex(B,1)))
-            Aij -= C[i,k] * f(trans ? B[j,k] : B[k,j])
+    @inbounds for i in axes(A,1)
+        cA = skip ? _nzcols(A, i) : (firstindex(A,2):lastindex(A,2))
+        for j in (upper ? (firstindex(A,2):1:lastindex(A,2)) : (lastindex(A,2):-1:firstindex(A,2)))
+            Aij = A[i,j]
+            for k in (upper ? (first(cA):j - 1) : (j + 1:last(cA)))
+                Aij -= C[i,k] * f(trans ? B[j,k] : B[k,j])
+            end
+            unit || (iszero(B[j,j]) && throw(SingularException(j)))
+            C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : f(B[j,j]))
         end
-        unit || (iszero(B[j,j]) && throw(SingularException(j)))
-        C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : f(B[j,j]))
     end
     return C
 end
@@ -1786,8 +1814,8 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::F, A::Abstr
     if size(C) != size(A)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of left hand side, $(size(A))"))
     end
-    trans = tfun !== identity
-    return _mattridiv_bydots!(C, (uploc == 'U') != trans, isunitc == 'U', tfun, trans, A, B)
+    trans, unit = tfun !== identity, isunitc == 'U'
+    return _mattridiv_bydots!(C, (uploc == 'U') != trans, unit, tfun, trans, A, B, _skipzeros(B, uploc, unit, A))
 end
 function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, ::Function, A::AbstractMatrix, xB::AdjOrTrans)
     B = parent(xB)
@@ -1799,7 +1827,8 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, ::Function, A::Ab
     if size(C) != size(A)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of left hand side, $(size(A))"))
     end
-    return _mattridiv_bydots!(C, uploc == 'U', isunitc == 'U', conj, false, A, B)
+    unit = isunitc == 'U'
+    return _mattridiv_bydots!(C, uploc == 'U', unit, conj, false, A, B, _skipzeros(B, uploc, unit, A))
 end
 
 # structure-preserving products are computed in the parent, where BLAS may apply
