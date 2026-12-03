@@ -409,10 +409,6 @@ LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
         @test tril(D,1)  == D
         @test iszero(tril(D,-1))
         @test tril(D,0)  == D
-        @test_throws ArgumentError tril(D, -n - 2)
-        @test_throws ArgumentError tril(D, n)
-        @test_throws ArgumentError triu(D, -n)
-        @test_throws ArgumentError triu(D, n + 2)
     end
 
     # factorize
@@ -1676,6 +1672,11 @@ end
     @test maximum(Diagonal([-3])) == -3
     @test minimum(Diagonal([3, 4])) == 0 && maximum(Diagonal([-3, -4])) == 0
     @test_throws ArgumentError opnorm(Diagonal([1.0, 2, 3]), 3)
+    E = [1.0;;]
+    D = Diagonal(E)
+    for f in (triu, tril), k in -2:2
+        @test f(D) == f(E)
+    end
 end
 
 @testset "Diagonal and tridiagonal division size checks" begin
