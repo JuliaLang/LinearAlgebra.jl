@@ -1223,6 +1223,17 @@ end
     end
 end
 
+@testset "generic division of triangular matrices with an infinite entry" begin
+    # the infinite entry meets the zeros of the solution, as with a dense right hand side
+    M = big.([2.0 Inf 1; 0 3 1; 0 0 4])
+    U, V = UpperTriangular(M), UpperTriangular(big.([1.0 2 3; 0 1 2; 0 0 1]))
+    MV = Matrix(V)
+    for A in (U, transpose(LowerTriangular(copy(transpose(M)))))
+        @test isnan.(A \ V) == isnan.(triu(A \ MV))
+    end
+    @test isnan.(V / U) == isnan.(triu(MV / U))
+end
+
 @testset "issue #1749: ldiv! with lazy adjoint/transpose parent" begin
     M = ComplexF64[1 2+3im 1im; 4-1im 5 2-im; 3+im 2im 7]
     b = ComplexF64[1, 2, 3]
