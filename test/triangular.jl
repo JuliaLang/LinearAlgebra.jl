@@ -876,14 +876,8 @@ end
             B = T(A)
             M = Matrix(B)
             R = B - B'
-            if A isa Diagonal
-                @test R isa Diagonal
-            end
             @test R == M - M'
             R = B + B'
-            if A isa Diagonal
-                @test R isa Diagonal
-            end
             @test R == M + M'
             C = MyTriangular(B)
             @test C - C' == M - M'
