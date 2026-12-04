@@ -115,10 +115,12 @@ function transpose_f!(f, B::AbstractMatrix, A::AbstractMatrix)
     end
     return B
 end
-# copy in 32×32 tiles, so that the strided accesses of a tile stay in cache; larger tiles
-# suffer from cache conflicts when the column stride is a power of two
+# copy in square tiles of about 16 KiB (power-of-two sides from 8 to 32), so that the strided
+# accesses of a tile stay in cache; larger tiles suffer from cache conflicts when the column
+# stride is a power of two
 function transposeblock!(f, B::AbstractMatrix, A::AbstractMatrix, m::Int, n::Int, offseti::Int, offsetj::Int)
-    b = 32
+    elsize = max(Base.aligned_sizeof(eltype(A)), Base.aligned_sizeof(eltype(B)), 1)
+    b = prevpow(2, clamp(isqrt(16384 ÷ elsize), 8, 32))
     @inbounds for ib = 0:b:m-1, jb = 0:b:n-1
         for i = offseti+ib .+ (1:min(b, m-ib)), j = offsetj+jb .+ (1:min(b, n-jb))
             B[j,i] = f(A[i,j])
