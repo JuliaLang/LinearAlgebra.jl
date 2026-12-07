@@ -933,29 +933,6 @@ end
 
 iszero(M::Tridiagonal) = iszero(M.dl) && iszero(M.d) && iszero(M.du)
 isone(M::Tridiagonal) = iszero(M.dl) && all(isone, M.d) && iszero(M.du)
-Base.@constprop :aggressive function istriu(M::Tridiagonal, k::Integer=0)
-    if k <= -1
-        return true
-    elseif k == 0
-        return iszero(M.dl)
-    elseif k == 1
-        return iszero(M.dl) && iszero(M.d)
-    else # k >= 2
-        return iszero(M.dl) && iszero(M.d) && iszero(M.du)
-    end
-end
-Base.@constprop :aggressive function istril(M::Tridiagonal, k::Integer=0)
-    if k >= 1
-        return true
-    elseif k == 0
-        return iszero(M.du)
-    elseif k == -1
-        return iszero(M.du) && iszero(M.d)
-    else # k <= -2
-        return iszero(M.du) && iszero(M.d) && iszero(M.dl)
-    end
-end
-isdiag(M::Tridiagonal) = iszero(M.dl) && iszero(M.du)
 
 function tril!(M::Tridiagonal{T}, k::Integer=0) where T
     n = length(M.d)

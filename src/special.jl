@@ -602,6 +602,11 @@ _iszerodiag(A::Bidiagonal, k::Integer) = k == 0 ? iszero(A.dv) : k == _offdiagin
 _iszerodiag(A::Tridiagonal, k::Integer) = k == -1 ? iszero(A.dl) : k == 0 ? iszero(A.d) : k == 1 ? iszero(A.du) : true
 _iszerodiag(A::SymTridiagonal, k::Integer) = k == 0 ? all(iszero, _diagiter(A)) : abs(k) == 1 ? iszero(A.ev) : true
 
+Base.@constprop :aggressive istriu(A::Union{Diagonal, Bidiagonal, Tridiagonal}, k::Integer=0) =
+    (k <= -1 || _iszerodiag(A, -1)) && (k <= 0 || _iszerodiag(A, 0)) && (k <= 1 || _iszerodiag(A, 1))
+Base.@constprop :aggressive istril(A::Union{Diagonal, Bidiagonal, Tridiagonal}, k::Integer=0) =
+    (k >= 1 || _iszerodiag(A, 1)) && (k >= 0 || _iszerodiag(A, 0)) && (k >= -1 || _iszerodiag(A, -1))
+
 # op norm for structured matrices other than diagonal
 # the _opnorm1Inf methods are housed in the structured type's respective files
 
