@@ -1287,4 +1287,12 @@ end
     end
 end
 
+@testset "istriu/istril for empty triangular matrices" begin
+    E = zeros(0, 0)
+    for T in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular),
+            k in -1:1, f in (istril, istriu)
+        @test f(T(E), k) == f(E, k)
+    end
+end
+
 end # module TestTriangular
