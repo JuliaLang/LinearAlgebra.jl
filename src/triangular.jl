@@ -408,8 +408,8 @@ function Base.replace_in_print_matrix(A::Union{LowerTriangular,UnitLowerTriangul
     return i >= j ? s : Base.replace_with_centered_mark(s)
 end
 
-istril(A::UnitLowerTriangular, k::Integer=0) = k >= 0
-istriu(A::UnitUpperTriangular, k::Integer=0) = k <= 0
+istril(A::UnitLowerTriangular, k::Integer=0) = isempty(A) || k >= 0
+istriu(A::UnitUpperTriangular, k::Integer=0) = isempty(A) || k <= 0
 Base.@constprop :aggressive function istril(A::LowerTriangular, k::Integer=0)
     k >= 0 && return true
     return _istril(A, k)
@@ -443,9 +443,9 @@ istriu(A::Adjoint, k::Integer=0) = istril(A.parent, -k)
 istriu(A::Transpose, k::Integer=0) = istril(A.parent, -k)
 
 istril(U::UpperTriangular, k::Integer=0) = istril(parent(U), max(-1, k))
-istril(U::UnitUpperTriangular, k::Integer=0) = k < 0 ? false : istril(parent(U), k)
+istril(U::UnitUpperTriangular, k::Integer=0) = !isempty(U) && k < 0 ? false : istril(parent(U), k)
 istriu(U::LowerTriangular, k::Integer=0) = istriu(parent(U), min(1, k))
-istriu(U::UnitLowerTriangular, k::Integer=0) = k > 0 ? false : istriu(parent(U), k)
+istriu(U::UnitLowerTriangular, k::Integer=0) = !isempty(U) && k > 0 ? false : istriu(parent(U), k)
 
 function tril!(A::UpperTriangular{T}, k::Integer=0) where {T}
     if k < 0
