@@ -767,11 +767,17 @@ end
 end
 
 @testset "istriu/istril forwards to parent" begin
+    n = 3
     @testset "$(nameof(typeof(M)))" for M in Any[Tridiagonal(rand(n-1), rand(n), rand(n-1)),
                 Tridiagonal(zeros(n-1), zeros(n), zeros(n-1)),
                 Diagonal(randn(n)),
                 Diagonal(zeros(n)),
                 rand(n,n), zeros(n,n), diagm(1=>1:n-1), diagm(-2=>1:n-2),
+                Bidiagonal(zeros(n), ones(n-1), :L),
+                Bidiagonal(zeros(n), ones(n-1), :U),
+                SymTridiagonal(zeros(n), ones(n-1)),
+                Tridiagonal(ones(n-1), zeros(n), zeros(n-1)),
+                Tridiagonal(zeros(n-1), zeros(n), ones(n-1))
                 ]
         @testset for TriT in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular)
             U = TriT(M)
