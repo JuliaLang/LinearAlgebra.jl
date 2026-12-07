@@ -918,4 +918,23 @@ end
     end
 end
 
+@testset "istril/istriu for triangular banded matrices" begin
+    Bl = Bidiagonal(zeros(5), ones(4), :L)
+    Bu = Bidiagonal(zeros(5), ones(4), :U)
+    S  = SymTridiagonal(zeros(5), ones(4))
+    Tl = Tridiagonal(ones(4), zeros(5), zeros(4))
+    Tu = Tridiagonal(zeros(4), zeros(5), ones(4))
+    for (A, W) in (
+            (Bl, UpperTriangular),
+            (Bu, LowerTriangular),
+            (S, UpperTriangular),
+            (S, LowerTriangular),
+            (Tl, UpperTriangular),
+            (Tu, LowerTriangular))
+        f = W == UpperTriangular ? istriu : istril
+        k = W == UpperTriangular ? 1 : -1
+        @test f(W(A), k) == f(W(Matrix(A)), k)
+    end
+end
+
 end # module TestSpecial
