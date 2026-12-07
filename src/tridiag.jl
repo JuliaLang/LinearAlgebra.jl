@@ -468,11 +468,11 @@ function tril!(M::SymTridiagonal{T}, k::Integer=0) where T
         return Tridiagonal(M.ev,M.dv,copy(M.ev))
     elseif k == -1
         fill!(M.dv, zero(T))
-        return Tridiagonal(_tridiag_dl(M),M.dv,zero(M.ev))
+        return Tridiagonal(_tridiag_dl(M), M.dv, zero(M.ev))
     elseif k == 0
-        return Tridiagonal(_tridiag_dl(M),_tridiag_d(M),zero(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), zero(M.ev))
     else # if k >= 1
-        return Tridiagonal(_tridiag_dl(M),_tridiag_d(M),copy(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), copy(M.ev))
     end
 end
 
@@ -489,9 +489,9 @@ function triu!(M::SymTridiagonal{T}, k::Integer=0) where T
         fill!(M.dv, zero(T))
         return Tridiagonal(zero(M.ev),M.dv,M.ev)
     elseif k == 0
-        return Tridiagonal(zero(M.ev),_tridiag_d(M),M.ev)
+        return Tridiagonal(zero(M.ev), _tridiag_d(M), M.ev)
     else # if k <= -1
-        return Tridiagonal(_tridiag_dl(M),_tridiag_d(M),copy(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), copy(M.ev))
     end
 end
 
