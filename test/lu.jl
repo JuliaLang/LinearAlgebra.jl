@@ -593,6 +593,9 @@ end
             @test rmul!(copy(C), F) ≈ C * A
         end
     end
+    F = lu(Tridiagonal(ones(2), fill(2.0, 3), ones(2)))
+    @test_throws DimensionMismatch lmul!(F, ones(2))
+    @test_throws DimensionMismatch rmul!(ones(3, 2), F)
     @testset "non-commutative eltype" begin
         q(x) = Quaternion(x, x+1, 2x-1, x/2)
         A = Tridiagonal(q.([3.0, 6, 1]), q.([5.0, 4, 7, 2]), q.([2.0, 5, 8]))
