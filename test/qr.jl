@@ -986,10 +986,15 @@ end
             @test lmul!(F, copy(b)) ≈ A * b
             @test rmul!(copy(C), F) ≈ C * A
         end
+        At = A[:, 1:2]
+        for F in (qr(At), qr(At, ColumnNorm()))
+            @test rmul!(copy(C), F)[:, 1:2] ≈ C * At
+        end
     end
     F = qr(ones(3, 2))
     @test_throws DimensionMismatch lmul!(F, ones(2))
-    @test_throws DimensionMismatch rmul!(ones(2, 3), F)
+    @test_throws DimensionMismatch rmul!(ones(2, 2), F)
+    @test_throws DimensionMismatch rmul!(ones(2, 2), qr(ones(2, 3)))
 end
 
 end # module TestQR

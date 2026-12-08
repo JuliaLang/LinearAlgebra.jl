@@ -799,8 +799,11 @@ function lmul!(F::Union{QR,QRCompactWY,QRPivoted}, B::AbstractVecOrMat)
     lmul!(F.Q, lmul!(UpperTriangular(F.factors), _apply_permutation!(F, B)))
 end
 function rmul!(B::AbstractMatrix, F::Union{QR,QRCompactWY,QRPivoted})
-    checksquare(F)
-    _apply_inverse_permutation!(rmul!(rmul!(B, F.Q), UpperTriangular(F.factors)), F)
+    m, n = size(F)
+    m >= n || throw(DimensionMismatch(LazyString("in-place right multiplication requires at least as many rows as columns, but the factorization has size ", (m, n))))
+    Bn = view(rmul!(B, F.Q), axes(B, 1), 1:n)
+    _apply_inverse_permutation!(rmul!(Bn, UpperTriangular(view(F.factors, 1:n, 1:n))), F)
+    return B
 end
 
 function _apply_permutation!(F::QRPivoted, B::AbstractVecOrMat)
