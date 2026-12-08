@@ -793,6 +793,16 @@ function ldiv!(A::QRPivoted, B::AbstractMatrix)
     B
 end
 
+## Multiplication by QR
+function lmul!(F::Union{QR,QRCompactWY,QRPivoted}, B::AbstractVecOrMat)
+    checksquare(F)
+    lmul!(F.Q, lmul!(UpperTriangular(F.factors), _apply_permutation!(F, B)))
+end
+function rmul!(B::AbstractMatrix, F::Union{QR,QRCompactWY,QRPivoted})
+    checksquare(F)
+    _apply_inverse_permutation!(rmul!(rmul!(B, F.Q), UpperTriangular(F.factors)), F)
+end
+
 function _apply_permutation!(F::QRPivoted, B::AbstractVecOrMat)
     # Apply permutation but only to the top part of the solution vector since
     # it's padded with zeros for underdetermined problems
@@ -800,6 +810,8 @@ function _apply_permutation!(F::QRPivoted, B::AbstractVecOrMat)
     return B
 end
 _apply_permutation!(::Factorization, B::AbstractVecOrMat) = B
+_apply_inverse_permutation!(B::AbstractMatrix, F::QRPivoted) = (B[:, F.p] = B; B)
+_apply_inverse_permutation!(B::AbstractMatrix, ::Factorization) = B
 
 function ldiv!(Fadj::AdjointFactorization{<:Any,<:Union{QR,QRCompactWY,QRPivoted}}, B::AbstractVecOrMat)
     checkaliasing(B, Fadj)

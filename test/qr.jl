@@ -975,4 +975,21 @@ end
     @test_throws DimensionMismatch ldiv!(qr([1.0 2; 3 4])', ones(3))
 end
 
+@testset "lmul! and rmul! with QR" begin
+    for T in (Float64, ComplexF64, BigFloat)
+        A = T <: Complex ? T[1 2im 3; 4 5 6-im; 7+im 8 10] : T[1 2 3; 4 5 6; 7 8 10]
+        B = T <: Complex ? T[1 2im; 3 4; 5-im 6] : T[1 2; 3 4; 5 6]
+        b = B[:, 1]
+        C = permutedims(B)
+        for F in (qr(A), qr(A, ColumnNorm()))
+            @test lmul!(F, copy(B)) ≈ A * B
+            @test lmul!(F, copy(b)) ≈ A * b
+            @test rmul!(copy(C), F) ≈ C * A
+        end
+    end
+    F = qr(ones(3, 2))
+    @test_throws DimensionMismatch lmul!(F, ones(2))
+    @test_throws DimensionMismatch rmul!(ones(2, 3), F)
+end
+
 end # module TestQR
