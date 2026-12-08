@@ -180,7 +180,7 @@ _copyto_banded!(dest::SymTridiagonal, src::SymTridiagonal) =
 for func in (:conj, :copy, :real, :imag)
     @eval ($func)(M::SymTridiagonal) = SymTridiagonal(($func)(M.dv), ($func)(M.ev))
 end
-isreal(S::SymTridiagonal) = isreal(S.dv) && isreal(S.ev)
+isreal(S::SymTridiagonal) = isreal(_diagview(S)) && isreal(S.ev)
 
 transpose(S::SymTridiagonal) = S
 adjoint(S::SymTridiagonal{<:Number}) = SymTridiagonal(vec(adjoint(S.dv)), vec(adjoint(S.ev)))
@@ -192,9 +192,10 @@ function permutedims(S::SymTridiagonal, perm)
     Base.checkdims_perm(axes(S), axes(S), perm)
     NTuple{2}(perm) == (2, 1) ? permutedims(S) : S
 end
-Base.copy(S::Adjoint{<:Any,<:SymTridiagonal}) = SymTridiagonal(map(x -> copy.(adjoint.(x)), (S.parent.dv, S.parent.ev))...)
+Base.copy(S::Adjoint{<:Any,<:SymTridiagonal}) =
+    SymTridiagonal(copy.(adjoint.(_diagview(S.parent))), copy.(adjoint.(transpose.(S.parent.ev))))
 
-ishermitian(S::SymTridiagonal) = isreal(S.dv) && isreal(S.ev)
+ishermitian(S::SymTridiagonal) = isreal(_diagview(S)) && isreal(S.ev)
 issymmetric(S::SymTridiagonal) = true
 
 tr(S::SymTridiagonal) = sum(symmetric, S.dv)
@@ -203,6 +204,11 @@ _diagiter(M::SymTridiagonal{<:Number}) = M.dv
 _diagiter(M::SymTridiagonal) = (symmetric(x, :U) for x in M.dv)
 _eviter_transposed(M::SymTridiagonal{<:Number}) = M.ev
 _eviter_transposed(M::SymTridiagonal) = (transpose(x) for x in M.ev)
+# the diagonal and the subdiagonal for building a `Tridiagonal`; for numbers, the stored vectors
+_tridiag_d(M::SymTridiagonal{<:Number}) = M.dv
+_tridiag_d(M::SymTridiagonal) = diag(M)
+_tridiag_dl(M::SymTridiagonal{<:Number}) = M.ev
+_tridiag_dl(M::SymTridiagonal) = diag(M, -1)
 
 function diag(M::SymTridiagonal, n::Integer=0)
     # every branch call similar(..., ::Int) to make sure the
@@ -263,9 +269,9 @@ function dot(x::AbstractVector, S::SymTridiagonal, y::AbstractVector)
     (nx == size(S, 1) == ny) || throw(DimensionMismatch("dot"))
     if nx ≤ 1
         nx == 0 && return zero(dot(zero(eltype(x)), zero(eltype(S)), zero(eltype(y))))
-        return dot(x[1], S.dv[1], y[1])
+        return dot(x[1], _diagview(S)[1], y[1])
     end
-    dv, ev = S.dv, S.ev
+    dv, ev = _diagview(S), S.ev
     @inbounds begin
         x₀ = x[1]
         x₊ = x[2]
@@ -442,12 +448,12 @@ Base.@constprop :aggressive function istriu(M::SymTridiagonal, k::Integer=0)
     elseif k == 0
         return iszero(M.ev)
     else # k >= 1
-        return iszero(M.ev) && iszero(M.dv)
+        return iszero(M.ev) && iszero(_diagview(M))
     end
 end
 Base.@constprop :aggressive istril(M::SymTridiagonal, k::Integer) = istriu(M, -k)
-iszero(M::SymTridiagonal) =  iszero(M.ev) && iszero(M.dv)
-isone(M::SymTridiagonal) =  iszero(M.ev) && all(isone, M.dv)
+iszero(M::SymTridiagonal) =  iszero(M.ev) && iszero(_diagview(M))
+isone(M::SymTridiagonal) =  iszero(M.ev) && all(isone, _diagview(M))
 isdiag(M::SymTridiagonal) =  iszero(M.ev)
 
 
@@ -462,11 +468,11 @@ function tril!(M::SymTridiagonal{T}, k::Integer=0) where T
         return Tridiagonal(M.ev,M.dv,copy(M.ev))
     elseif k == -1
         fill!(M.dv, zero(T))
-        return Tridiagonal(M.ev,M.dv,zero(M.ev))
+        return Tridiagonal(_tridiag_dl(M), M.dv, zero(M.ev))
     elseif k == 0
-        return Tridiagonal(M.ev,M.dv,zero(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), zero(M.ev))
     else # if k >= 1
-        return Tridiagonal(M.ev,M.dv,copy(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), copy(M.ev))
     end
 end
 
@@ -483,9 +489,9 @@ function triu!(M::SymTridiagonal{T}, k::Integer=0) where T
         fill!(M.dv, zero(T))
         return Tridiagonal(zero(M.ev),M.dv,M.ev)
     elseif k == 0
-        return Tridiagonal(zero(M.ev),M.dv,M.ev)
+        return Tridiagonal(zero(M.ev), _tridiag_d(M), M.ev)
     else # if k <= -1
-        return Tridiagonal(M.ev,M.dv,copy(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), copy(M.ev))
     end
 end
 
@@ -1296,15 +1302,16 @@ end
 # SymTridiagonal
 
 function _opnorm1Inf(A::SymTridiagonal, p::Real)
-    isempty(A.dv) && return norm(A.dv)
-    size(A, 1) == 1 && return norm(first(A.dv))
+    dv = _diagview(A)
+    isempty(dv) && return norm(dv)
+    size(A, 1) == 1 && return norm(first(dv))
     lowerrange, upperrange = 1:length(A.ev)-1, 2:length(A.ev)
-    normfirst, normend = norm(first(A.dv))+norm(first(A.ev)), norm(last(A.ev))+norm(last(A.dv))
+    normfirst, normend = norm(first(dv))+norm(first(A.ev)), norm(last(A.ev))+norm(last(dv))
     size(A, 1) == 2 && return max(normfirst, normend)
     return max(
                 mapreduce(t -> sum(norm, t),
                     max,
-                    zip(view(A.dv, (2:length(A.dv)-1)), view(A.ev, lowerrange), view(A.ev, upperrange))
+                    zip(view(dv, (2:length(dv)-1)), view(A.ev, lowerrange), view(A.ev, upperrange))
                 ),
                 normfirst, normend)
 end
