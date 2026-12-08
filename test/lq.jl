@@ -503,4 +503,13 @@ end
     end
 end
 
+@testset "rmul! with LQ" begin
+    for T in (Float64, ComplexF64, BigFloat)
+        A = T <: Complex ? T[1 2im 3; 4 5 6-im; 7+im 8 10] : T[1 2 3; 4 5 6; 7 8 10]
+        C = T <: Complex ? T[1 3 5-im; 2im 4 6] : T[1 3 5; 2 4 6]
+        @test rmul!(copy(C), lq(A)) ≈ C * A
+    end
+    @test_throws DimensionMismatch rmul!(ones(2, 2), lq(ones(2, 3)))
+end
+
 end # module TestLQ

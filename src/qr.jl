@@ -793,6 +793,19 @@ function ldiv!(A::QRPivoted, B::AbstractMatrix)
     B
 end
 
+## Multiplication by QR
+function lmul!(F::Union{QR,QRCompactWY,QRPivoted}, B::AbstractVecOrMat)
+    checksquare(F)
+    lmul!(F.Q, lmul!(UpperTriangular(F.factors), _apply_permutation!(F, B)))
+end
+function rmul!(B::AbstractMatrix, F::Union{QR,QRCompactWY,QRPivoted})
+    m, n = size(F)
+    m >= n || throw(DimensionMismatch(LazyString("in-place right multiplication requires at least as many rows as columns, but the factorization has size ", (m, n))))
+    Bn = view(rmul!(B, F.Q), axes(B, 1), 1:n)
+    _apply_inverse_permutation!(rmul!(Bn, UpperTriangular(view(F.factors, 1:n, 1:n))), F)
+    return B
+end
+
 function _apply_permutation!(F::QRPivoted, B::AbstractVecOrMat)
     # Apply permutation but only to the top part of the solution vector since
     # it's padded with zeros for underdetermined problems
@@ -800,6 +813,8 @@ function _apply_permutation!(F::QRPivoted, B::AbstractVecOrMat)
     return B
 end
 _apply_permutation!(::Factorization, B::AbstractVecOrMat) = B
+_apply_inverse_permutation!(B::AbstractMatrix, F::QRPivoted) = (B[:, F.p] = B; B)
+_apply_inverse_permutation!(B::AbstractMatrix, ::Factorization) = B
 
 function ldiv!(Fadj::AdjointFactorization{<:Any,<:Union{QR,QRCompactWY,QRPivoted}}, B::AbstractVecOrMat)
     checkaliasing(B, Fadj)

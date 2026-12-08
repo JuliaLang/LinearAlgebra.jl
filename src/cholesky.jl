@@ -765,6 +765,14 @@ function lmul!(C::Cholesky, B::AbstractVecOrMat)
     end
 end
 
+function rmul!(B::AbstractMatrix, C::Cholesky)
+    if C.uplo == 'L'
+        return rmul!(rmul!(B, LowerTriangular(C.factors)), adjoint(LowerTriangular(C.factors)))
+    else
+        return rmul!(rmul!(B, adjoint(UpperTriangular(C.factors))), UpperTriangular(C.factors))
+    end
+end
+
 function ldiv!(C::CholeskyPivoted{T,<:StridedMatrix}, B::StridedVector{T}) where T<:BlasFloat
     checkaliasing(B, C)
     invpermute!(LAPACK.potrs!(C.uplo, C.factors, permute!(B, C.piv)), C.piv)
