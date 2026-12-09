@@ -17,20 +17,19 @@ using Main.LinearAlgebraTestHelpers.FillArrays
 using Main.LinearAlgebraTestHelpers.OffsetArrays
 using Main.LinearAlgebraTestHelpers.SizedArrays
 using Main.LinearAlgebraTestHelpers.ImmutableArrays
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 include("testutils.jl") # test_approx_eq_modphase
 
 n = 10 #Size of test matrix
 Random.seed!(1)
 
-@testset for relty in (Int, Float32, Float64, BigFloat), elty in (relty, Complex{relty})
+@testset for (relty, elty) in ((Int, Int), (Float64, Float64), (Float64, ComplexF64), (BigFloat, BigFloat),
+        (@static COMPREHENSIVE ? ((Int, Complex{Int}), (Float32, Float32), (Float32, ComplexF32),
+                                  (BigFloat, Complex{BigFloat})) : ())...)
     if relty <: AbstractFloat
-        dv = convert(Vector{elty}, randn(n))
-        ev = convert(Vector{elty}, randn(n-1))
-        if (elty <: Complex)
-            dv += im*convert(Vector{elty}, randn(n))
-            ev += im*convert(Vector{elty}, randn(n-1))
-        end
+        dv = randn(elty, n)
+        ev = randn(elty, n - 1)
     elseif relty <: Integer
         dv = convert(Vector{elty}, rand(1:10, n))
         ev = convert(Vector{elty}, rand(1:10, n-1))
@@ -39,6 +38,8 @@ Random.seed!(1)
             ev += im*convert(Vector{elty}, rand(1:10, n-1))
         end
     end
+    ev[rand(1:n - 1)] = 0 # non-trivial block structure for #1900
+    ev[rand(1:n - 1)] = 0
     dv0 = zeros(elty, 0)
     ev0 = zeros(elty, 0)
 
@@ -402,14 +403,8 @@ Random.seed!(1)
         end
 
         @testset "Eigensystems" begin
-            if relty <: AbstractFloat
-                d1, v1 = eigen(T)
-                d2, v2 = eigen(map(elty<:Complex ? ComplexF64 : Float64,Tfull), sortby=nothing)
-                @test (uplo === :U ? d1 : reverse(d1)) ≈ d2
-                if elty <: Real
-                    test_approx_eq_modphase(v1, uplo === :U ? v2 : v2[:,n:-1:1])
-                end
-            end
+            λ, V = eigen(T; sortby=nothing)
+            @test T * V ≈ V * Diagonal(λ)
         end
 
         @testset "Singular systems" begin
@@ -442,9 +437,10 @@ Random.seed!(1)
                 for op in (+, -, *)
                     @test Array(op(T, T2)) ≈ op(Tfull, Tfull2)
                 end
-                A = kron(T.dv, T.dv')
-                @test T * A ≈ lmul!(T, copy(A))
-                @test A * T ≈ rmul!(copy(A), T)
+                L = T.dv * T.ev'
+                R = T.ev * T.dv'
+                @test T * L ≈ lmul!(T, copy(L))
+                @test R * T ≈ rmul!(copy(R), T)
             end
             # test pass-through of mul! for SymTridiagonal*Bidiagonal
             TriSym = SymTridiagonal(T.dv, T.ev)
@@ -798,6 +794,12 @@ end
     @test convert(AbstractMatrix{Float64}, Bu)::Bidiagonal{Float64,ImmutableArray{Float64,1,Array{Float64,1}}} == Bu
     @test convert(AbstractArray{Float64}, Bl)::Bidiagonal{Float64,ImmutableArray{Float64,1,Array{Float64,1}}} == Bl
     @test convert(AbstractMatrix{Float64}, Bl)::Bidiagonal{Float64,ImmutableArray{Float64,1,Array{Float64,1}}} == Bl
+
+    @testset "convert to Bidiagonal from same type" begin
+        @test convert(typeof(Bu), Bu) === Bu
+        @test convert(Bidiagonal{eltype(Bu)}, Bu) === Bu
+        @test convert(Bidiagonal, Bu) === Bu
+    end
 end
 
 @testset "block-bidiagonal matrix" begin
@@ -988,6 +990,13 @@ end
         @test lmul!(0.2, copy(T)) ≈ lmul!(0.2, Array(T))
         @test_throws ArgumentError rmul!(T, NaN)
         @test_throws ArgumentError lmul!(NaN, T)
+        msg = if T.uplo == 'U'
+            "cannot set index (2, 1) off the upper bidiagonal band to a nonzero value (NaN)"
+        else
+            "cannot set index (1, 2) off the lower bidiagonal band to a nonzero value (NaN)"
+        end
+        @test_throws msg rmul!(T, NaN)
+        @test_throws msg lmul!(NaN, T)
     end
     for T in (Bidiagonal(rand(1), rand(0), :U), Bidiagonal(rand(1), rand(0), :L))
         @test all(isnan, rmul!(copy(T), NaN))
@@ -1151,11 +1160,21 @@ end
                 Bidiagonal([2], Int[], 'L'),
                 Bidiagonal([2], Int[], 'U'),
                 Bidiagonal([1,-2], [-4], 'U'),
-                Bidiagonal([1,-2], [-4], 'L')
+                Bidiagonal([1,-2], [-4], 'L'),
+                Bidiagonal([100, 2, 3], [1, 1], 'U'),  # first column dominates 1-norm
+                Bidiagonal([100, 2, 3], [1, 1], 'L'),  # first row dominates Inf-norm
             )
         @test opnorm(B, 1) == opnorm(Matrix(B), 1)
         @test opnorm(B, 2) ≈ opnorm(Matrix(B), 2)
         @test opnorm(B, Inf) == opnorm(Matrix(B), Inf)
+    end
+
+    @testset "empty" for T in (Float64, ComplexF64), uplo in ('U', 'L')
+        B = Bidiagonal(T[], T[], uplo)
+        for p in (1, 2, Inf)
+            @test opnorm(B, p) === opnorm(Matrix(B), p)
+            @test cond(B, p) === cond(Matrix(B), p)
+        end
     end
 end
 
@@ -1286,6 +1305,123 @@ end
         LinearAlgebra.fillband!(B, 0, 10, 10)
         @test B == B2
     end
+end
+
+@testset "eigenvalue sorting" begin
+    for T in (Float64, ComplexF64, Float16, ComplexF16)
+        B = Bidiagonal(randn(T, 4), randn(T, 3), :U)
+        @test eigvals(B; sortby=nothing) == diag(B)
+        F = eigen(B)
+        @test issorted(F.values, by=LinearAlgebra.eigsortby) #sort by default
+        @test B * F.vectors ≈ F.vectors * Diagonal(F.values)
+        @test F.values == sort!(diag(B), by=LinearAlgebra.eigsortby) == eigvals(B; sortby = LinearAlgebra.eigsortby)
+        @test F.vectors ≈ eigvecs(B; sortby = LinearAlgebra.eigsortby)
+    end
+end
+
+@testset "AdjOrTrans of Bidiagonal" begin
+    for t in (Transpose, Adjoint)
+        @test t(Bidiagonal(ones(5), ones(4), :L)) \ ones(5) ≈ [1.0, 0.0, 1.0, 0.0, 1.0]
+        @test ldiv!(t(Bidiagonal(ones(5), ones(4), :L)), ones(5)) ≈ [1.0, 0.0, 1.0, 0.0, 1.0]
+        @test ldiv!(zeros(5), t(Bidiagonal(ones(5), ones(4), :L)), ones(5)) ≈ [1.0, 0.0, 1.0, 0.0, 1.0]
+        @test ones(5, 5) / t(Bidiagonal(ones(5), ones(4), :L)) ≈ [float(isodd(j)) for i in 1:5, j in 1:5]
+        @test rdiv!(ones(5,5), t(Bidiagonal(ones(5), ones(4), :U))) ≈ [float(isodd(j)) for i in 1:5, j in 1:5]
+    end
+end
+
+@testset "eigmax, eigmin, and permute and scale in eigvals, eigvecs and eigen" begin
+    for B in (Bidiagonal([1.0, -2, 5], [2.0, 4], :U), Bidiagonal([1.0, -2, 5], [2.0, 4], :L))
+        @test eigmax(B) ≈ eigmax(Matrix(B))
+        @test eigmin(B) ≈ eigmin(Matrix(B))
+        @test eigvals(B; permute=false, scale=false) == eigvals(B)
+        @test eigen(B; permute=false, scale=false).values == eigen(B).values
+        @test eigvecs(B; permute=false, scale=false) == eigvecs(B)
+    end
+end
+
+@testset "Bidiagonal corner cases" begin
+    @test promote_rule(Tridiagonal{Float64, Vector{Float64}}, Bidiagonal{Int, Vector{Int}}) == Tridiagonal{Float64}
+    U = Bidiagonal([1, 2, 3], [4, 5], :U)
+    L = Bidiagonal([1, 2, 3], [4, 5], :L)
+    @test_throws "cannot set the lower bidiagonal band to a nonzero value for uplo=:U" copyto!(copy(U), L)
+    @test_throws "cannot set the upper bidiagonal band to a nonzero value for uplo=:L" copyto!(copy(L), U)
+    @test_throws DimensionMismatch LinearAlgebra._rdiv!(zeros(2, 3), rand(3, 3), Bidiagonal([1.0, 2, 3], [4.0, 5], :U))
+    E = Bidiagonal(Float64[], Float64[], :U)
+    @test sum(E; dims = 1) == zeros(1, 0)
+    @test sum(E; dims = 2) == zeros(0, 1)
+    @test ones(0,0) / E == ones(0,0)
+    @test ones(2,0) / E == ones(2,0)
+    @test_throws DimensionMismatch ones(0,1) / E
+end
+
+@testset "log" begin
+    for B in (Bidiagonal([1.0, 2, 3], [1.0, 2], :U), Bidiagonal([2.0, 3, 4, 5], [1.0, 1, 1], :U),
+              Bidiagonal([-1.0, 2, 3], [1.0, 2], :U), Bidiagonal([1.0, 2, 3], [1.0, 2], :L))
+        @test log(B) ≈ log(Matrix(B))
+    end
+    # NaNs propagate into the result instead of throwing
+    L = log(Bidiagonal([1.0, NaN, 3], [1.0, 2], :U))
+    @test isnan(L[2,2]) && L[3,3] ≈ log(3)
+end
+
+@testset "svd keywords and nullspace" begin
+    for T in (Float32, Float64, ComplexF64, Int), uplo in (:U, :L)
+        # singular, with a nullspace of dimension one
+        B = Bidiagonal(T[1, 2, 0, 4, 0], T[1, 1, 1, 1], uplo)
+        A = Matrix(B)
+        ε = eps(real(float(T)))
+        for kw in ((;), (; full = true), (; full = false),
+                   (; alg = LinearAlgebra.DivideAndConquer()), (; alg = LinearAlgebra.QRIteration()))
+            F = svd(B; kw...)
+            @test F.U * Diagonal(F.S) * F.Vt ≈ A
+            @test F.S ≈ svdvals(A)
+            @test F.U' * F.U ≈ I
+            @test F.Vt * F.Vt' ≈ I
+        end
+        N = nullspace(B)
+        Nd = nullspace(A)
+        @test size(N) == size(Nd) == (5, 1)
+        @test norm(A * N) ≤ 100 * ε * norm(A)
+        @test N * N' ≈ Nd * Nd'
+    end
+    B = Bidiagonal([3.0, 2.0, 1.0], [1.0, 1.0], :U)
+    @test svd(B; atol = 1.5).S ≈ svd(Matrix(B); atol = 1.5).S
+    @test svd(B; rtol = 0.5).S ≈ svd(Matrix(B); rtol = 0.5).S
+    @test svd!(copy(B); full = true).S ≈ svdvals(Matrix(B))
+    @test_throws ArgumentError svd(B; alg = LinearAlgebra.RobustRepresentations())
+end
+
+@testset "dataids and unaliascopy" begin
+    M = rand(4, 4)
+    B = Bidiagonal(view(M, 1:4, 1), view(M, 1:3, 2), :L)
+    @test Base.mightalias(M, B)
+    @test Base.mightalias(view(M, 1:3, 2), B) # aliasing with the off-diagonal alone
+    @test !Base.mightalias(M, Bidiagonal(M[1:4, 1], M[1:3, 2], :L))
+    U = Base.unaliascopy(B)
+    @test U isa typeof(B) && U == B && U.uplo == 'L' && !Base.mightalias(M, U)
+    # empty arrays may share their memory address, so empty bands must not alias
+    @test !Base.mightalias(Bidiagonal([1.0], Float64[], :U), Bidiagonal([2.0], Float64[], :L))
+    # copying and broadcasting into the memory backing the source
+    M0 = copy(M)
+    copyto!(M, B)
+    @test M == Bidiagonal(M0[1:4, 1], M0[1:3, 2], :L)
+    M = rand(4, 4); M0 = copy(M)
+    M .= Bidiagonal(view(M, 1:4, 1), view(M, 1:3, 2), :U) .+ 1
+    @test M ≈ Bidiagonal(M0[1:4, 1], M0[1:3, 2], :U) .+ 1
+end
+
+@testset "cholesky of banded matrices with a zero pivot honours check=false (#1899)" begin
+    S = SymTridiagonal([1.0, 0.0, 0.0], [0.0, 1.0])
+    F = cholesky(S; check=false)
+    @test !issuccess(F)
+    @test F.info == 2
+    @test_throws PosDefException cholesky(S)
+    @test !isposdef(SymTridiagonal([0.0, 1.0], [1.0]))
+    @test !isposdef(Tridiagonal([1.0], [0.0, 1.0], [1.0]))
+    # a non-positive-definite but nonzero pivot still reports failure consistently
+    @test !issuccess(cholesky(SymTridiagonal([1.0, -1.0], [0.0]); check=false))
+    # a genuinely positive-definite banded matrix is unaffected
+    @test issuccess(cholesky(SymTridiagonal([2.0, 2.0], [1.0]); check=false))
 end
 
 end # module TestBidiagonal

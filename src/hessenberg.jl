@@ -70,6 +70,9 @@ AbstractMatrix{T}(H::UpperHessenberg) where {T} = UpperHessenberg{T}(H)
 AbstractMatrix{T}(H::UpperHessenberg{T}) where {T} = copy(H)
 
 Base.dataids(A::UpperHessenberg) = Base.dataids(parent(A))
+aliasparts(A::UpperHessenberg) = aliasparts(parent(A))
+_isstructured(::UpperHessenberg) = true
+_isinplace(Y, B::UpperHessenberg) = Y === B || _isinplace(Y, parent(B))
 Base.unaliascopy(A::UpperHessenberg) = UpperHessenberg(Base.unaliascopy(parent(A)))
 
 copy(H::UpperHessenberg) = UpperHessenberg(copy(H.data))
@@ -96,16 +99,16 @@ function Matrix{T}(H::UpperHessenberg) where T
     return triu!(copyto!(Matrix{T}(undef, m, n), H.data), -1)
 end
 
-Base.isassigned(H::UpperHessenberg, i::Int, j::Int) =
-    i <= j+1 ? isassigned(H.data, i, j) : true
+Base.isassigned(H::UpperHessenberg, i::Signed, j::Signed) =
+    i - oneunit(i) <= j ? isassigned(H.data, i, j) : true
 
-Base.@propagate_inbounds getindex(H::UpperHessenberg{T}, i::Int, j::Int) where {T} =
-    i <= j+1 ? convert(T, H.data[i,j]) : zero(T)
+Base.@propagate_inbounds getindex(H::UpperHessenberg{T}, i::Signed, j::Signed) where {T} =
+    i - oneunit(i) <= j ? convert(T, H.data[i,j]) : zero(T)
 
 Base._reverse(A::UpperHessenberg, dims) = reverse!(Matrix(A); dims)
 
-Base.@propagate_inbounds function setindex!(A::UpperHessenberg, x, i::Integer, j::Integer)
-    if i > j+1
+Base.@propagate_inbounds function setindex!(A::UpperHessenberg, x, i::Signed, j::Signed)
+    if i - oneunit(i) > j
         iszero(x) || throw(ArgumentError(LazyString("cannot set index in the lower triangular part ",
             lazy"($i, $j) of an UpperHessenberg matrix to a nonzero value ($x)")))
     else
@@ -162,51 +165,28 @@ end
 
 mul(H::UpperHessenberg, D::Diagonal) = UpperHessenberg(H.data * D)
 mul(D::Diagonal, H::UpperHessenberg) = UpperHessenberg(D * H.data)
-function mul(H::UpperHessenberg, U::UpperOrUnitUpperTriangular)
-    HH = mul!(matprod_dest(H, U, promote_op(matprod, eltype(H), eltype(U))), H, U)
-    UpperHessenberg(HH)
-end
-function mul(U::UpperOrUnitUpperTriangular, H::UpperHessenberg)
-    HH = mul!(matprod_dest(U, H, promote_op(matprod, eltype(U), eltype(H))), U, H)
-    UpperHessenberg(HH)
-end
+
+postop_proc(::Union{typeof(*),typeof(/)}, C, ::UpperHessenberg, ::UpperOrUnitUpperTriangular) = UpperHessenberg(C)
+postop_proc(::Union{typeof(*),typeof(/)}, C, ::UpperHessenberg, B::Bidiagonal) = B.uplo == 'U' ? UpperHessenberg(C) : C
+postop_proc(::Union{typeof(*),typeof(\)}, C, ::UpperOrUnitUpperTriangular, ::UpperHessenberg) = UpperHessenberg(C)
+postop_proc(::Union{typeof(*),typeof(\)}, C, B::Bidiagonal, ::UpperHessenberg) = B.uplo == 'U' ? UpperHessenberg(C) : C
 
 /(H::UpperHessenberg, D::Diagonal) = UpperHessenberg(H.data / D)
-function /(H::UpperHessenberg, U::UpperTriangular)
-    HH = _rdiv!(matprod_dest(H, U, promote_op(/, eltype(H), eltype(U))), H, U)
-    UpperHessenberg(HH)
-end
-\(D::Diagonal, H::UpperHessenberg) = UpperHessenberg(D \ H.data)
-function /(H::UpperHessenberg, U::UnitUpperTriangular)
-    HH = _rdiv!(matprod_dest(H, U, promote_op(/, eltype(H), eltype(U))), H, U)
-    UpperHessenberg(HH)
-end
 
-function \(U::UpperTriangular, H::UpperHessenberg)
-    HH = ldiv!(matprod_dest(U, H, promote_op(\, eltype(U), eltype(H))), U, H)
-    UpperHessenberg(HH)
-end
-function \(U::UnitUpperTriangular, H::UpperHessenberg)
-    HH = ldiv!(matprod_dest(U, H, promote_op(\, eltype(U), eltype(H))), U, H)
-    UpperHessenberg(HH)
-end
+\(D::Diagonal, H::UpperHessenberg) = UpperHessenberg(D \ H.data)
 
 AdjUpperHessenberg{T,S<:UpperHessenberg{T}} = Adjoint{T, S}
 TransUpperHessenberg{T,S<:UpperHessenberg{T}} = Transpose{T, S}
 AdjOrTransUpperHessenberg{T,S<:UpperHessenberg{T}} = AdjOrTrans{T, S}
 
-function (\)(H::Union{UpperHessenberg,AdjOrTransUpperHessenberg}, B::AbstractVecOrMat)
-    TFB = typeof(oneunit(eltype(H)) \ oneunit(eltype(B)))
-    return ldiv!(H, copy_similar(B, TFB))
-end
+(\)(H::Union{UpperHessenberg,AdjOrTransUpperHessenberg}, B::AbstractVecOrMat) =
+    ldiv!(H, copyto!(matop_dest(\, H, B), B))
 
 (/)(B::AbstractMatrix, H::UpperHessenberg) = _rdiv(B, H)
 (/)(B::AbstractMatrix, H::AdjUpperHessenberg) = _rdiv(B, H)
 (/)(B::AbstractMatrix, H::TransUpperHessenberg) = _rdiv(B, H)
-function _rdiv(B, H)
-    TFB = typeof(oneunit(eltype(B)) / oneunit(eltype(H)))
-    return rdiv!(copy_similar(B, TFB), H)
-end
+
+_rdiv(B, H) = rdiv!(copyto!(matop_dest(/, B, H), B), H)
 
 ldiv!(H::AdjOrTransUpperHessenberg, B::AbstractVecOrMat) =
     (rdiv!(wrapperop(H)(B), parent(H)); B)
@@ -241,17 +221,19 @@ rdiv!(B::AbstractVecOrMat, H::AdjOrTransUpperHessenberg) =
 # solve (H+μI)X = B, storing result in B
 function ldiv!(F::UpperHessenberg, B::AbstractVecOrMat; shift::Number=false)
     checksquare(F)
+    checkaliasing(B, F)
     m = size(F,1)
     m != size(B,1) && throw(DimensionMismatch(lazy"wrong right-hand-side # rows != $m"))
+    iszero(m) && return B
     require_one_based_indexing(B)
     n = size(B,2)
     H = F.data
     μ = shift
-    u = Vector{typeof(zero(eltype(H))+μ)}(undef, m) # for last rotated col of H-μI
+    u = Vector{typeof(zero(float(eltype(H)))+μ)}(undef, m) # for last rotated col of H-μI
     copyto!(u, 1, H, m*(m-1)+1, m) # u .= H[:,m]
     u[m] += μ
     X = B # not a copy, just rename to match paper
-    cs = Vector{Tuple{real(eltype(u)),eltype(u)}}(undef, length(u)) # store Givens rotations
+    cs = Vector{Tuple{real(float(eltype(u))),float(eltype(u))}}(undef, length(u)) # store Givens rotations
     @inbounds for k = m:-1:2
         c, s, ρ = givensAlgorithm(u[k], H[k,k-1])
         cs[k] = (c, s)
@@ -291,17 +273,19 @@ end
 # order of the H indices (or the order of the loops).
 function rdiv!(B::AbstractMatrix, F::UpperHessenberg; shift::Number=false)
     checksquare(F)
+    checkaliasing(B, F)
     m = size(F,1)
     m != size(B,2) && throw(DimensionMismatch(lazy"wrong right-hand-side # cols != $m"))
+    iszero(m) && return B
     require_one_based_indexing(B)
     n = size(B,1)
     H = F.data
     μ = shift
-    u = Vector{typeof(zero(eltype(H))+μ)}(undef, m) # for last rotated row of H-μI
+    u = Vector{typeof(zero(float(eltype(H)))+μ)}(undef, m) # for last rotated row of H-μI
     u .= @view H[1,:]
     u[1] += μ
     X = B # not a copy, just rename to match paper
-    cs = Vector{Tuple{real(eltype(u)),eltype(u)}}(undef, length(u)) # store Givens rotations
+    cs = Vector{Tuple{real(float(eltype(u))),float(eltype(u))}}(undef, length(u)) # store Givens rotations
     @inbounds for k = 1:m-1
         c, s, ρ = givensAlgorithm(u[k], H[k+1,k])
         cs[k] = (c, s)
@@ -344,7 +328,7 @@ end
 # Cost is O(m²) with O(m) storage.
 function det(F::UpperHessenberg; shift::Number=false)
     checksquare(F)
-    H = F.data
+    H = convert(AbstractMatrix{_dettype(eltype(F))}, F.data)
     m = size(H,1)
     μ = shift
     m == 0 && return one(zero(eltype(H)) + μ)
@@ -411,24 +395,75 @@ function dot(x::AbstractVector, H::UpperHessenberg, y::AbstractVector)
     r += dot(x[2], H[2,1], y[1])
     @inbounds for j in 2:m-1
         yj = y[j]
-        if !iszero(yj)
-            temp = adjoint(H[1,j]) * x₁
-            @simd for i in 2:j+1
-                temp += adjoint(H[i,j]) * x[i]
-            end
-            r += dot(temp, yj)
+        temp = adjoint(H[1,j]) * x₁
+        @simd for i in 2:j+1
+            temp += adjoint(H[i,j]) * x[i]
         end
+        r += dot(temp, yj)
     end
     ym = y[m]
-    if !iszero(ym)
-        temp = adjoint(H[1,m]) * x₁
-        @simd for i in 2:m
-            temp += adjoint(H[i,m]) * x[i]
-        end
-        r += dot(temp, ym)
+    temp = adjoint(H[1,m]) * x₁
+    @simd for i in 2:m
+        temp += adjoint(H[i,m]) * x[i]
     end
+    r += dot(temp, ym)
     return r
 end
+
+# faster eigenvalues, since we can skip the intermediate step of Hessenberg factorization.
+# note: permute==true is ignored, since that could spoil the upper-Hessenberg structure
+function eigvals!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T<:BlasComplex}
+    LAPACK.gebal!(scale ? 'S' : 'N', triu!(H.data, -1))
+    return sorteig!(LAPACK.hseqr!('E', 'N', 1, size(H,1), H.data, H.data)[3], sortby)
+end
+function eigvals!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T<:BlasReal}
+    LAPACK.gebal!(scale ? 'S' : 'N', triu!(H.data, -1))
+    _, _, vals = LAPACK.hseqr!('E', 'N', 1, size(H,1), H.data, H.data)
+    return sorteig!(isreal(vals) ? real(vals) : vals, sortby)
+end
+
+
+function eigen!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T<:BlasComplex}
+    ilo, ihi, s = LAPACK.gebal!(scale ? 'S' : 'N', triu!(H.data, -1)) # balance by scaling
+    _, Z, vals = LAPACK.hseqr!(H.data)
+    LAPACK.trevc!('R', 'B', BlasInt[], H.data, Z, Z) # set Z to right eigenvecs
+    LAPACK.gebak!(scale ? 'S' : 'N', 'R', ilo, ihi, s, Z) # undo balancing
+    return Eigen(sorteig!(vals, eigvec_normalize!(Z), sortby)...)
+end
+
+function eigen!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T<:BlasReal}
+    ilo, ihi, s = LAPACK.gebal!(scale ? 'S' : 'N', triu!(H.data, -1)) # balance by scaling
+    _, Z, vals = LAPACK.hseqr!(H.data)
+    LAPACK.trevc!('R', 'B', BlasInt[], H.data, Z, Z) # set Z to right eigenvecs (for complex, see below)
+    LAPACK.gebak!(scale ? 'S' : 'N', 'R', ilo, ihi, s, Z) # undo balancing
+    if isreal(vals)
+        return Eigen(sorteig!(real(vals), eigvec_normalize!(Z), sortby)...)
+    else # complex eigenvalues: real/imag eigenvec parts stored in consecutive cols of Z
+        V = complex(Z)
+        k = 1
+        @inbounds while k <= length(vals)
+            if isreal(vals[k])
+                k += 1
+            else # complex-conjugate pair
+                for j = 1:size(V,1)
+                    V[j, k] = complex(Z[j,k], Z[j,k+1])
+                    V[j, k+1] = complex(Z[j,k], -Z[j,k+1])
+                end
+                k += 2
+            end
+        end
+        return Eigen(sorteig!(vals, eigvec_normalize!(V), sortby)...)
+    end
+end
+
+# preserve the wrapper for eigensolves with UpperHessenberg
+eigencopy_oftype(H::UpperHessenberg, S) = UpperHessenberg(eigencopy_oftype(H.data, S))
+
+# LAPACK has no SVD for Hessenberg matrices, so use the dense one
+svd!(H::UpperHessenberg; kwargs...) = svd!(triu!(H.data, -1); kwargs...)
+svdvals!(H::UpperHessenberg) = svdvals!(triu!(H.data, -1))
+
+schur!(H::UpperHessenberg{T}) where {T<:BlasFloat} = Schur(LinearAlgebra.LAPACK.hseqr!(H.data)...)
 
 ######################################################################################
 # Hessenberg factorizations Q(H+μI)Q' of A+μI:
@@ -512,7 +547,11 @@ julia> A = [4. 9. 7.; 4. 4. 1.; 4. 3. 2.]
 
 julia> F = hessenberg(A)
 Hessenberg{Float64, UpperHessenberg{Float64, Matrix{Float64}}, Matrix{Float64}, Vector{Float64}, Bool}
-Q factor: 3×3 LinearAlgebra.HessenbergQ{Float64, Matrix{Float64}, Vector{Float64}, false}
+Q factor:
+3×3 LinearAlgebra.HessenbergQ{Float64, Matrix{Float64}, Vector{Float64}, false}:
+ 1.0   0.0        0.0
+ 0.0  -0.707107  -0.707107
+ 0.0  -0.707107   0.707107
 H factor:
 3×3 UpperHessenberg{Float64, Matrix{Float64}}:
   4.0      -11.3137       -1.41421
@@ -531,15 +570,15 @@ julia> q == F.Q && h == F.H
 true
 ```
 """
-hessenberg(A::AbstractMatrix{T}) where T =
-    hessenberg!(eigencopy_oftype(A, eigtype(T)))
+hessenberg(A::AbstractMatrix) =
+    hessenberg!(eigencopy_oftype(A, eigtype(A)))
 
 function show(io::IO, mime::MIME"text/plain", F::Hessenberg)
     summary(io, F)
     if !iszero(F.μ)
-        print("\nwith shift μI for μ = ", F.μ)
+        print(io, "\nwith shift μI for μ = ", F.μ)
     end
-    print(io, "\nQ factor: ")
+    println(io, "\nQ factor:")
     show(io, mime, F.Q)
     println(io, "\nH factor:")
     show(io, mime, F.H)
@@ -626,6 +665,7 @@ end
 -(J::UniformScaling, F::Hessenberg) = Hessenberg(-F, J.λ - F.μ)
 
 function ldiv!(F::Hessenberg, B::AbstractVecOrMat)
+    checkaliasing(B, F)
     Q = F.Q
     if iszero(F.μ)
         return lmul!(Q, ldiv!(F.H, lmul!(Q', B)))
@@ -635,6 +675,7 @@ function ldiv!(F::Hessenberg, B::AbstractVecOrMat)
 end
 
 function rdiv!(B::AbstractMatrix, F::Hessenberg)
+    checkaliasing(B, F)
     Q = F.Q
     return rmul!(rdiv!(rmul!(B, Q), F.H; shift=F.μ), Q')
 end
@@ -642,6 +683,7 @@ end
 # handle case of real H and complex μ — we need to work around the
 # fact that we can't multiple a real F.Q by a complex matrix directly in LAPACK
 function ldiv!(F::Hessenberg{<:Complex,<:Any,<:AbstractMatrix{<:Real}}, B::AbstractVecOrMat{<:Complex})
+    checkaliasing(B, F)
     Q = F.Q
     Br = lmul!(Q', real(B))
     Bi = lmul!(Q', imag(B))
@@ -652,6 +694,7 @@ function ldiv!(F::Hessenberg{<:Complex,<:Any,<:AbstractMatrix{<:Real}}, B::Abstr
     return B .= Complex.(Br,Bi)
 end
 function rdiv!(B::AbstractVecOrMat{<:Complex}, F::Hessenberg{<:Complex,<:Any,<:AbstractMatrix{<:Real}})
+    checkaliasing(B, F)
     Q = F.Q
     Br = rmul!(real(B), Q)
     Bi = rmul!(imag(B), Q)
@@ -670,3 +713,6 @@ function logdet(F::Hessenberg)
     d,s = logabsdet(F)
     return d + log(s)
 end
+
+# the arrays the factorization is stored in, for the aliasing checks (see `deepmightalias`)
+aliasparts(F::Hessenberg) = (aliasparts(getfield(F, :factors))..., aliasparts(getfield(F, :τ))..., aliasparts(getfield(F, :H))...)

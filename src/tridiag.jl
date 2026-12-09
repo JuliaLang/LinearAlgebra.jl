@@ -8,8 +8,8 @@ struct SymTridiagonal{T, V<:AbstractVector{T}} <: AbstractMatrix{T}
     ev::V                        # superdiagonal
     function SymTridiagonal{T, V}(dv, ev) where {T, V<:AbstractVector{T}}
         require_one_based_indexing(dv, ev)
-        if !(length(dv) - 1 <= length(ev) <= length(dv))
-            throw(DimensionMismatch(lazy"subdiagonal has wrong length. Has length $(length(ev)), but should be either $(length(dv) - 1) or $(length(dv))."))
+        if length(ev) != length(dv)-1 && !(length(dv) == 0 && length(ev) == 0)
+            throw(DimensionMismatch(lazy"subdiagonal has wrong length. Has length $(length(ev)), but should be $(length(dv) - 1)."))
         end
         new{T, V}(dv, ev)
     end
@@ -71,10 +71,8 @@ SymTridiagonal(dv::V, ev::V) where {T,V<:AbstractVector{T}} = SymTridiagonal{T}(
 SymTridiagonal{T}(dv::V, ev::V) where {T,V<:AbstractVector{T}} = SymTridiagonal{T,V}(dv, ev)
 function SymTridiagonal{T}(dv::AbstractVector, ev::AbstractVector) where {T}
     d = convert(AbstractVector{T}, dv)::AbstractVector{T}
-    e = convert(AbstractVector{T}, ev)::AbstractVector{T}
-    typeof(d) == typeof(e) ?
-        SymTridiagonal{T}(d, e) :
-        throw(ArgumentError("diagonal vectors needed to be convertible to same type"))
+    e = convert(typeof(d), ev)::AbstractVector{T}
+    return SymTridiagonal{T}(d, e)
 end
 SymTridiagonal(d::AbstractVector{T}, e::AbstractVector{S}) where {T,S} =
     SymTridiagonal{promote_type(T, S)}(d, e)
@@ -107,6 +105,8 @@ julia> SymTridiagonal(B)
  [1 2; 3 4]  [1 2; 2 3]
 ```
 """
+SymTridiagonal(A::AbstractMatrix)
+
 function (::Type{SymTri})(A::AbstractMatrix) where {SymTri <: SymTridiagonal}
     checksquare(A)
     du = diag(A, 1)
@@ -131,6 +131,7 @@ SymTridiagonal(S::SymTridiagonal) = S
 
 function convert(::Type{T}, A::AbstractMatrix) where T<:SymTridiagonal
     checksquare(A)
+    A isa T && return A
     _checksymmetric(A) && isbanded(A, -1, 1) ? T(A) : throw(InexactError(:convert, T, A))
 end
 
@@ -163,15 +164,23 @@ axes(M::SymTridiagonal) = (ax = axes(M.dv, 1); (ax, ax))
 similar(S::SymTridiagonal, ::Type{T}) where {T} = SymTridiagonal(similar(S.dv, T), similar(S.ev, T))
 similar(S::SymTridiagonal, ::Type{T}, dims::Union{Dims{1},Dims{2}}) where {T} = similar(S.dv, T, dims)
 
+# All empty arrays may share the same memory address, so skip empty bands: a nonempty
+# banded matrix may have empty off-diagonals, which must not appear to alias each other
+_band_dataids(v::AbstractVector) = isempty(v) ? () : Base.dataids(v)
+
+Base.dataids(S::SymTridiagonal) = (_band_dataids(S.dv)..., _band_dataids(S.ev)...)
+aliasparts(S::SymTridiagonal) = (aliasparts(S.dv)..., aliasparts(S.ev)...)
+Base.unaliascopy(S::SymTridiagonal) = SymTridiagonal(Base.unaliascopy(S.dv), Base.unaliascopy(S.ev))
+
 # copyto! for matching axes
 _copyto_banded!(dest::SymTridiagonal, src::SymTridiagonal) =
-    (copyto!(dest.dv, src.dv); copyto!(dest.ev, _evview(src)); dest)
+    (copyto!(dest.dv, src.dv); copyto!(dest.ev, src.ev); dest)
 
 #Elementary operations
 for func in (:conj, :copy, :real, :imag)
     @eval ($func)(M::SymTridiagonal) = SymTridiagonal(($func)(M.dv), ($func)(M.ev))
 end
-isreal(S::SymTridiagonal) = isreal(S.dv) && isreal(S.ev)
+isreal(S::SymTridiagonal) = isreal(_diagview(S)) && isreal(S.ev)
 
 transpose(S::SymTridiagonal) = S
 adjoint(S::SymTridiagonal{<:Number}) = SymTridiagonal(vec(adjoint(S.dv)), vec(adjoint(S.ev)))
@@ -183,17 +192,23 @@ function permutedims(S::SymTridiagonal, perm)
     Base.checkdims_perm(axes(S), axes(S), perm)
     NTuple{2}(perm) == (2, 1) ? permutedims(S) : S
 end
-Base.copy(S::Adjoint{<:Any,<:SymTridiagonal}) = SymTridiagonal(map(x -> copy.(adjoint.(x)), (S.parent.dv, S.parent.ev))...)
+Base.copy(S::Adjoint{<:Any,<:SymTridiagonal}) =
+    SymTridiagonal(copy.(adjoint.(_diagview(S.parent))), copy.(adjoint.(transpose.(S.parent.ev))))
 
-ishermitian(S::SymTridiagonal) = isreal(S.dv) && isreal(_evview(S))
+ishermitian(S::SymTridiagonal) = isreal(_diagview(S)) && isreal(S.ev)
 issymmetric(S::SymTridiagonal) = true
 
 tr(S::SymTridiagonal) = sum(symmetric, S.dv)
 
 _diagiter(M::SymTridiagonal{<:Number}) = M.dv
 _diagiter(M::SymTridiagonal) = (symmetric(x, :U) for x in M.dv)
-_eviter_transposed(M::SymTridiagonal{<:Number}) = _evview(M)
-_eviter_transposed(M::SymTridiagonal) = (transpose(x) for x in _evview(M))
+_eviter_transposed(M::SymTridiagonal{<:Number}) = M.ev
+_eviter_transposed(M::SymTridiagonal) = (transpose(x) for x in M.ev)
+# the diagonal and the subdiagonal for building a `Tridiagonal`; for numbers, the stored vectors
+_tridiag_d(M::SymTridiagonal{<:Number}) = M.dv
+_tridiag_d(M::SymTridiagonal) = diag(M)
+_tridiag_dl(M::SymTridiagonal{<:Number}) = M.ev
+_tridiag_dl(M::SymTridiagonal) = diag(M, -1)
 
 function diag(M::SymTridiagonal, n::Integer=0)
     # every branch call similar(..., ::Int) to make sure the
@@ -203,7 +218,7 @@ function diag(M::SymTridiagonal, n::Integer=0)
     if n == 0
         return copyto!(v, _diagiter(M))
     elseif n == 1
-        return copyto!(v, _evview(M))
+        return copyto!(v, M.ev)
     elseif n == -1
         return copyto!(v, _eviter_transposed(M))
     else
@@ -214,8 +229,8 @@ function diag(M::SymTridiagonal, n::Integer=0)
     return v
 end
 
-+(A::SymTridiagonal, B::SymTridiagonal) = SymTridiagonal(A.dv+B.dv, _evview(A)+_evview(B))
--(A::SymTridiagonal, B::SymTridiagonal) = SymTridiagonal(A.dv-B.dv, _evview(A)-_evview(B))
++(A::SymTridiagonal, B::SymTridiagonal) = SymTridiagonal(A.dv+B.dv, A.ev+B.ev)
+-(A::SymTridiagonal, B::SymTridiagonal) = SymTridiagonal(A.dv-B.dv, A.ev-B.ev)
 -(A::SymTridiagonal) = SymTridiagonal(-A.dv, -A.ev)
 *(A::SymTridiagonal, B::Number) = SymTridiagonal(A.dv*B, A.ev*B)
 *(B::Number, A::SymTridiagonal) = SymTridiagonal(B*A.dv, B*A.ev)
@@ -227,7 +242,7 @@ function rmul!(A::SymTridiagonal, x::Number)
             lazy"the tridiagonal band to a nonzero value ($y)")))
     end
     rmul!(A.dv, x)
-    rmul!(_evview(A), x)
+    rmul!(A.ev, x)
     return A
 end
 function lmul!(x::Number, B::SymTridiagonal)
@@ -238,15 +253,15 @@ function lmul!(x::Number, B::SymTridiagonal)
             lazy"the tridiagonal band to a nonzero value ($y)")))
     end
     lmul!(x, B.dv)
-    lmul!(x, _evview(B))
+    lmul!(x, B.ev)
     return B
 end
 /(A::SymTridiagonal, B::Number) = SymTridiagonal(A.dv/B, A.ev/B)
 \(B::Number, A::SymTridiagonal) = SymTridiagonal(B\A.dv, B\A.ev)
 ==(A::SymTridiagonal{<:Number}, B::SymTridiagonal{<:Number}) =
-    (A.dv == B.dv) && (_evview(A) == _evview(B))
+    (A.dv == B.dv) && (A.ev == B.ev)
 ==(A::SymTridiagonal, B::SymTridiagonal) =
-    size(A) == size(B) && all(i -> A[i,i] == B[i,i], axes(A, 1)) && (_evview(A) == _evview(B))
+    size(A) == size(B) && all(i -> A[i,i] == B[i,i], axes(A, 1)) && (A.ev == B.ev)
 
 function dot(x::AbstractVector, S::SymTridiagonal, y::AbstractVector)
     require_one_based_indexing(x, y)
@@ -254,9 +269,9 @@ function dot(x::AbstractVector, S::SymTridiagonal, y::AbstractVector)
     (nx == size(S, 1) == ny) || throw(DimensionMismatch("dot"))
     if nx ≤ 1
         nx == 0 && return zero(dot(zero(eltype(x)), zero(eltype(S)), zero(eltype(y))))
-        return dot(x[1], S.dv[1], y[1])
+        return dot(x[1], _diagview(S)[1], y[1])
     end
-    dv, ev = S.dv, S.ev
+    dv, ev = _diagview(S), S.ev
     @inbounds begin
         x₀ = x[1]
         x₊ = x[2]
@@ -272,41 +287,91 @@ function dot(x::AbstractVector, S::SymTridiagonal, y::AbstractVector)
     return r
 end
 
-(\)(T::SymTridiagonal, B::AbstractVecOrMat) = ldlt(T)\B
+(\)(T::SymTridiagonal, B::AbstractVecOrMat) = ldlt(T, BunchPivot())\B
 
 # division with optional shift for use in shifted-Hessenberg solvers (hessenberg.jl):
-ldiv!(A::SymTridiagonal, B::AbstractVecOrMat; shift::Number=false) = ldiv!(ldlt(A, shift=shift), B)
-rdiv!(B::AbstractVecOrMat, A::SymTridiagonal; shift::Number=false) = rdiv!(B, ldlt(A, shift=shift))
+ldiv!(A::SymTridiagonal, B::AbstractVecOrMat; shift::Number=false) =
+    ldiv!(ldlt(A, BunchPivot(); shift=shift), B)
+rdiv!(B::AbstractVecOrMat, A::SymTridiagonal; shift::Number=false) =
+    rdiv!(B, ldlt(A, BunchPivot(); shift=shift))
 
-eigen!(A::SymTridiagonal{<:BlasReal,<:StridedVector}) = Eigen(LAPACK.stegr!('V', A.dv, A.ev)...)
-eigen(A::SymTridiagonal{T}) where T = eigen!(copymutable_oftype(A, eigtype(T)))
+# tridiagonal eigensolver meta-algorithm from LAPACK.syevr! for alg==RobustRepresentations()
+#   - if all eigenvalues are desired, call stev == sterf (eigvals) or stegr == stemr (eigen)
+#   - otherwise, and also if an error occurs, fall back to stebz and (if eigvecs wanted) stein
+function syevr_tri_eigen(range::AbstractChar, dv::AbstractVector{T}, ev::AbstractVector{T}, vl::Real, vu::Real, il::Integer, iu::Integer; sortby = eigsortby) where {T<:BlasReal}
+    if range == 'A' || (range == 'I' && il == 1 && iu == length(dv))
+        try
+            # need to copy dv, ev so that they are available for fallbacks, below
+            values, vectors = LAPACK.stegr!('V', range, copymutable(dv), copymutable(ev), vl, vu, il, iu)
+            return Eigen(sorteig!(values, vectors, sortby == eigsortby ? nothing : sortby)...)
+        catch ex
+            ex isa LAPACKException || rethrow()
+        end
+    end
+    # note that these functions do not actually modify dv, ev, despite the !
+    values, iblock, isplit = LAPACK.stebz!(range, 'B', T(vl), T(vu), il, iu, -1.0, dv, ev)
+    isempty(values) && return Eigen(values, Matrix{T}(undef, length(dv), 0))
+    vectors = LAPACK.stein!(dv, ev, values, iblock, isplit)
+    return Eigen(sorteig!(values, vectors, sortby)...)
+end
+function syevr_tri_eigvals(range::AbstractChar, dv::AbstractVector{T}, ev::AbstractVector{T}, vl::Real, vu::Real, il::Integer, iu::Integer) where {T<:BlasReal}
+    if range == 'A' || (range == 'I' && il == 1 && iu == length(dv))
+        try
+            # need to copy dv, ev so that they are available for fallbacks, below
+            return LAPACK.stev!('N', copymutable(dv), copymutable(ev))[1]
+        catch ex
+            ex isa LAPACKException || rethrow()
+        end
+    end
+    # note that this function does not actually modify dv, ev, despite the !
+    return LAPACK.stebz!(range, 'E', T(vl), T(vu), il, iu, -1.0, dv, ev)[1]
+end
 
-eigen!(A::SymTridiagonal{<:BlasReal,<:StridedVector}, irange::UnitRange) =
-    Eigen(LAPACK.stegr!('V', 'I', A.dv, A.ev, 0.0, 0.0, irange.start, irange.stop)...)
-eigen(A::SymTridiagonal{T}, irange::UnitRange) where T =
-    eigen!(copymutable_oftype(A, eigtype(T)), irange)
+eigen!(A::SymTridiagonal{<:BlasReal,<:StridedVector}; kws...) =
+    syevr_tri_eigen('A', A.dv, A.ev, 0.0, 0.0, 0, 0; kws...)
+eigen(A::SymTridiagonal{<:BlasReal,<:StridedVector}; kws...) = eigen!(A; kws...)
+eigen(A::SymTridiagonal{T}; kws...) where T = _tohalf(T, eigen!(copymutable_oftype(A, eigtype(T)); kws...))
 
-eigen!(A::SymTridiagonal{<:BlasReal,<:StridedVector}, vl::Real, vu::Real) =
-    Eigen(LAPACK.stegr!('V', 'V', A.dv, A.ev, vl, vu, 0, 0)...)
-eigen(A::SymTridiagonal{T}, vl::Real, vu::Real) where T =
-    eigen!(copymutable_oftype(A, eigtype(T)), vl, vu)
+eigen!(A::SymTridiagonal{<:BlasReal,<:StridedVector}, irange::UnitRange; kws...) =
+    syevr_tri_eigen('I', A.dv, A.ev, 0.0, 0.0, irange.start, irange.stop; kws...)
+eigen(A::SymTridiagonal{<:BlasReal,<:StridedVector}, irange::UnitRange; kws...) =
+    eigen!(A, irange; kws...)
+eigen(A::SymTridiagonal{T}, irange::UnitRange; kws...) where T =
+    _tohalf(T, eigen!(copymutable_oftype(A, eigtype(T)), irange; kws...))
 
-eigvals!(A::SymTridiagonal{<:BlasReal,<:StridedVector}) = LAPACK.stev!('N', A.dv, A.ev)[1]
-eigvals(A::SymTridiagonal{T}) where T = eigvals!(copymutable_oftype(A, eigtype(T)))
+eigen!(A::SymTridiagonal{<:BlasReal,<:StridedVector}, vl::Real, vu::Real; kws...) =
+    syevr_tri_eigen('V', A.dv, A.ev, vl, vu, 0, 0; kws...)
+eigen(A::SymTridiagonal{<:BlasReal,<:StridedVector}, vl::Real, vu::Real; kws...) =
+    eigen!(A, vl, vu; kws...)
+eigen(A::SymTridiagonal{T}, vl::Real, vu::Real; kws...) where T =
+    _tohalf(T, eigen!(copymutable_oftype(A, eigtype(T)), vl, vu; kws...))
 
-eigvals!(A::SymTridiagonal{<:BlasReal,<:StridedVector}, irange::UnitRange) =
-    LAPACK.stegr!('N', 'I', A.dv, A.ev, 0.0, 0.0, irange.start, irange.stop)[1]
-eigvals(A::SymTridiagonal{T}, irange::UnitRange) where T =
-    eigvals!(copymutable_oftype(A, eigtype(T)), irange)
+function eigvals!(A::SymTridiagonal{<:BlasReal,<:StridedVector}; sortby = eigsortby)
+    vals = syevr_tri_eigvals('A', A.dv, A.ev, 0.0, 0.0, 0, 0)
+    return sorteig!(vals, sortby == eigsortby ? nothing : sortby)
+end
+eigvals(A::SymTridiagonal{<:BlasReal,<:StridedVector}; kws...) = eigvals!(A; kws...)
+eigvals(A::SymTridiagonal{T}; kws...) where T = _tohalf(T, eigvals!(copymutable_oftype(A, eigtype(T)); kws...))
 
-eigvals!(A::SymTridiagonal{<:BlasReal,<:StridedVector}, vl::Real, vu::Real) =
-    LAPACK.stegr!('N', 'V', A.dv, A.ev, vl, vu, 0, 0)[1]
-eigvals(A::SymTridiagonal{T}, vl::Real, vu::Real) where T =
-    eigvals!(copymutable_oftype(A, eigtype(T)), vl, vu)
+function eigvals!(A::SymTridiagonal{<:BlasReal,<:StridedVector}, irange::UnitRange; sortby = eigsortby)
+    vals = syevr_tri_eigvals('I', A.dv, A.ev, 0.0, 0.0, irange.start, irange.stop)
+    return sorteig!(vals, sortby == eigsortby ? nothing : sortby)
+end
+eigvals(A::SymTridiagonal{<:BlasReal,<:StridedVector}, irange::UnitRange; kws...) = eigvals!(A, irange; kws...)
+eigvals(A::SymTridiagonal{T}, irange::UnitRange; kws...) where T =
+    _tohalf(T, eigvals!(copymutable_oftype(A, eigtype(T)), irange; kws...))
+
+function eigvals!(A::SymTridiagonal{<:BlasReal,<:StridedVector}, vl::Real, vu::Real; sortby = eigsortby)
+    vals = syevr_tri_eigvals('V', A.dv, A.ev, vl, vu, 0, 0)
+    return sorteig!(vals, sortby == eigsortby ? nothing : sortby)
+end
+eigvals(A::SymTridiagonal{<:BlasReal,<:StridedVector}, vl::Real, vu::Real; kws...) = eigvals!(A, vl, vu; kws...)
+eigvals(A::SymTridiagonal{T}, vl::Real, vu::Real; kws...) where T =
+    _tohalf(T, eigvals!(copymutable_oftype(A, eigtype(T)), vl, vu; kws...))
 
 #Computes largest and smallest eigenvalue
-eigmax(A::SymTridiagonal) = eigvals(A, size(A, 1):size(A, 1))[1]
-eigmin(A::SymTridiagonal) = eigvals(A, 1:1)[1]
+eigmax(A::SymTridiagonal) = eigvals(A, size(A, 1):size(A, 1); sortby = eigsortby)[1]
+eigmin(A::SymTridiagonal) = eigvals(A, 1:1; sortby = eigsortby)[1]
 
 #Compute selected eigenvectors only corresponding to particular eigenvalues
 """
@@ -347,9 +412,32 @@ julia> eigvecs(A, [1.])
 """
 eigvecs(A::SymTridiagonal{<:BlasFloat,<:StridedVector}, eigvals::StridedVector{<:Real}) = LAPACK.stein!(A.dv, A.ev, eigvals)
 
-function svdvals!(A::SymTridiagonal)
-    vals = eigvals!(A)
+function svdvals!(A::SymTridiagonal{T}) where {T<:Real}
+    vals = _tohalf(T, eigvals!(A))
     return sort!(map!(abs, vals, vals); rev=true)
+end
+
+function svdvals(A::SymTridiagonal{T}) where {T<:Real}
+    vals = _tohalf(T, eigvals(A))
+    return sort!(map!(abs, vals, vals); rev=true)
+end
+
+function svd(A::SymTridiagonal{T};
+             full::Bool = false,
+             alg::Algorithm = default_svd_alg(A),
+             atol::Real = 0, rtol::Real = 0) where {T<:Real}
+    F = svd!(copymutable_oftype(A, eigtype(T)); full, alg, atol, rtol)
+    return T <: Float16 ? SVD{T}(F) : F
+end
+
+function svd!(A::SymTridiagonal{T};
+              full::Bool = false,
+              alg::Algorithm = default_svd_alg(A),
+              atol::Real = 0, rtol::Real = 0) where {T<:Real}
+    F = eigen!(A)
+    G = _svd_from_eigen!(F.values, F.vectors)
+    G.S[_count_svdvals(G.S, atol, rtol)+1:end] .= 0
+    return G
 end
 
 # tril and triu
@@ -358,15 +446,15 @@ Base.@constprop :aggressive function istriu(M::SymTridiagonal, k::Integer=0)
     if k <= -1
         return true
     elseif k == 0
-        return iszero(_evview(M))
+        return iszero(M.ev)
     else # k >= 1
-        return iszero(_evview(M)) && iszero(M.dv)
+        return iszero(M.ev) && iszero(_diagview(M))
     end
 end
 Base.@constprop :aggressive istril(M::SymTridiagonal, k::Integer) = istriu(M, -k)
-iszero(M::SymTridiagonal) =  iszero(_evview(M)) && iszero(M.dv)
-isone(M::SymTridiagonal) =  iszero(_evview(M)) && all(isone, M.dv)
-isdiag(M::SymTridiagonal) =  iszero(_evview(M))
+iszero(M::SymTridiagonal) =  iszero(M.ev) && iszero(_diagview(M))
+isone(M::SymTridiagonal) =  iszero(M.ev) && all(isone, _diagview(M))
+isdiag(M::SymTridiagonal) =  iszero(M.ev)
 
 
 function tril!(M::SymTridiagonal{T}, k::Integer=0) where T
@@ -380,11 +468,11 @@ function tril!(M::SymTridiagonal{T}, k::Integer=0) where T
         return Tridiagonal(M.ev,M.dv,copy(M.ev))
     elseif k == -1
         fill!(M.dv, zero(T))
-        return Tridiagonal(M.ev,M.dv,zero(M.ev))
+        return Tridiagonal(_tridiag_dl(M), M.dv, zero(M.ev))
     elseif k == 0
-        return Tridiagonal(M.ev,M.dv,zero(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), zero(M.ev))
     else # if k >= 1
-        return Tridiagonal(M.ev,M.dv,copy(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), copy(M.ev))
     end
 end
 
@@ -401,9 +489,9 @@ function triu!(M::SymTridiagonal{T}, k::Integer=0) where T
         fill!(M.dv, zero(T))
         return Tridiagonal(zero(M.ev),M.dv,M.ev)
     elseif k == 0
-        return Tridiagonal(zero(M.ev),M.dv,M.ev)
+        return Tridiagonal(zero(M.ev), _tridiag_d(M), M.ev)
     else # if k <= -1
-        return Tridiagonal(M.ev,M.dv,copy(M.ev))
+        return Tridiagonal(_tridiag_dl(M), _tridiag_d(M), copy(M.ev))
     end
 end
 
@@ -423,7 +511,7 @@ end
 #    R. Usmani, "Inversion of a tridiagonal Jacobi matrix",
 #    Linear Algebra and its Applications 212-213 (1994), pp.413-414
 #    doi:10.1016/0024-3795(94)90414-6
-function det_usmani(a::V, b::V, c::V, shift::Number=0) where {T,V<:AbstractVector{T}}
+function det_usmani(a::V, b::V, c::V; shift::Number=0) where {T,V<:AbstractVector{T}}
     require_one_based_indexing(a, b, c)
     n = length(b)
     θa = oneunit(T)+zero(shift)
@@ -437,43 +525,51 @@ function det_usmani(a::V, b::V, c::V, shift::Number=0) where {T,V<:AbstractVecto
     return θb
 end
 
+_dettype(::Type{BigInt}) = BigInt
+_dettype(::Type{T}) where {T} = lutype(T)
 # det with optional diagonal shift for use with shifted Hessenberg factorizations
-det(A::SymTridiagonal; shift::Number=false) = det_usmani(A.ev, A.dv, A.ev, shift)
-logabsdet(A::SymTridiagonal; shift::Number=false) = logabsdet(ldlt(A; shift=shift))
+function det(A::SymTridiagonal; shift::Number=false)
+    Tout = _dettype(eltype(A))
+    ev2 = convert(AbstractVector{Tout}, A.ev)
+    dv2 = convert(AbstractVector{Tout}, A.dv)
+    return det_usmani(ev2, dv2, ev2; shift)
+end
+logabsdet(A::SymTridiagonal; shift::Number=false) =
+    logabsdet(_ldlt_bunch!(_ldlt_shiftedcopy(A, shift), false))
 
-@inline function Base.isassigned(A::SymTridiagonal, i::Int, j::Int)
+@inline function Base.isassigned(A::SymTridiagonal, i::Signed, j::Signed)
     @boundscheck checkbounds(Bool, A, i, j) || return false
     if i == j
         return @inbounds isassigned(A.dv, i)
-    elseif i == j + 1
+    elseif i == j + oneunit(j)
         return @inbounds isassigned(A.ev, j)
-    elseif i + 1 == j
+    elseif i + oneunit(i) == j
         return @inbounds isassigned(A.ev, i)
     else
         return true
     end
 end
 
-@inline function Base.isstored(A::SymTridiagonal, i::Int, j::Int)
+@inline function Base.isstored(A::SymTridiagonal, i::Signed, j::Signed)
     @boundscheck checkbounds(A, i, j)
     if i == j
         return @inbounds Base.isstored(A.dv, i)
-    elseif i == j + 1
+    elseif i == j + oneunit(j)
         return @inbounds Base.isstored(A.ev, j)
-    elseif i + 1 == j
+    elseif i + oneunit(i) == j
         return @inbounds Base.isstored(A.ev, i)
     else
         return false
     end
 end
 
-@inline function getindex(A::SymTridiagonal{T}, i::Int, j::Int) where T
+@inline function getindex(A::SymTridiagonal{T}, i::Signed, j::Signed) where T
     @boundscheck checkbounds(A, i, j)
     if i == j
         return symmetric((@inbounds A.dv[i]), :U)::symmetric_type(eltype(A.dv))
-    elseif i == j + 1
+    elseif i == j + oneunit(j)
         return copy(transpose(@inbounds A.ev[j])) # materialized for type stability
-    elseif i + 1 == j
+    elseif i + oneunit(i) == j
         return @inbounds A.ev[i]
     else
         return diagzero(A, i, j)
@@ -497,7 +593,7 @@ Base._reverse(A::SymTridiagonal, dims) = reverse!(Matrix(A); dims)
 Base._reverse(A::SymTridiagonal, dims::Colon) = SymTridiagonal(reverse(A.dv), reverse(A.ev))
 Base._reverse!(A::SymTridiagonal, dims::Colon) = (reverse!(A.dv); reverse!(A.ev); A)
 
-@inline function setindex!(A::SymTridiagonal, x, i::Integer, j::Integer)
+@inline function setindex!(A::SymTridiagonal, x, i::Signed, j::Signed)
     @boundscheck checkbounds(A, i, j)
     if i == j
         issymmetric(x) || throw(ArgumentError("cannot set a diagonal entry of a SymTridiagonal to an asymmetric value"))
@@ -614,8 +710,9 @@ julia> Tridiagonal(A)
  ⋅  ⋅  3  4
 ```
 """
-(::Type{Tri})(A::AbstractMatrix) where {Tri<:Tridiagonal} = Tri(diag(A,-1), diag(A,0), diag(A,1))
+Tridiagonal(A::AbstractMatrix)
 
+(::Type{Tri})(A::AbstractMatrix) where {Tri<:Tridiagonal} = Tri(diag(A,-1), diag(A,0), diag(A,1))
 Tridiagonal(A::Tridiagonal) = A
 Tridiagonal{T}(A::Tridiagonal{T}) where {T} = A
 function Tridiagonal{T}(A::Tridiagonal) where {T}
@@ -638,6 +735,7 @@ end
 
 function convert(::Type{T}, A::AbstractMatrix) where T<:Tridiagonal
     checksquare(A)
+    A isa T && return A
     isbanded(A, -1, 1) ? T(A) : throw(InexactError(:convert, T, A))
 end
 
@@ -665,6 +763,23 @@ Array(M::Tridiagonal) = Matrix(M)
 
 similar(M::Tridiagonal, ::Type{T}) where {T} = Tridiagonal(similar(M.dl, T), similar(M.d, T), similar(M.du, T))
 similar(M::Tridiagonal, ::Type{T}, dims::Union{Dims{1},Dims{2}}) where {T} = similar(M.d, T, dims)
+
+# `du2` is optional: it is only defined when it is passed to the constructor, e.g. by `lu!`
+function Base.dataids(M::Tridiagonal)
+    ids = (_band_dataids(M.dl)..., _band_dataids(M.d)..., _band_dataids(M.du)...)
+    isdefined(M, :du2) ? (ids..., _band_dataids(M.du2)...) : ids
+end
+function aliasparts(M::Tridiagonal)
+    parts = (aliasparts(M.dl)..., aliasparts(M.d)..., aliasparts(M.du)...)
+    isdefined(M, :du2) ? (parts..., aliasparts(M.du2)...) : parts
+end
+# the kernel for a left factor caches the rows of the other factor that it still needs
+lmulinplace(::Union{SymTridiagonal,Tridiagonal}, α, β) = true
+_isstructured(::Union{SymTridiagonal,Tridiagonal}) = true
+function Base.unaliascopy(M::Tridiagonal)
+    dl, d, du = Base.unaliascopy(M.dl), Base.unaliascopy(M.d), Base.unaliascopy(M.du)
+    isdefined(M, :du2) ? Tridiagonal(dl, d, du, Base.unaliascopy(M.du2)) : Tridiagonal(dl, d, du)
+end
 
 # Operations on Tridiagonal matrices
 # copyto! for matching axes
@@ -719,39 +834,39 @@ function diag(M::Tridiagonal, n::Integer=0)
     return v
 end
 
-@inline function Base.isassigned(A::Tridiagonal, i::Int, j::Int)
+@inline function Base.isassigned(A::Tridiagonal, i::Signed, j::Signed)
     @boundscheck checkbounds(Bool, A, i, j) || return false
     if i == j
         return @inbounds isassigned(A.d, i)
-    elseif i == j + 1
+    elseif i == j + oneunit(j)
         return @inbounds isassigned(A.dl, j)
-    elseif i + 1 == j
+    elseif i + oneunit(i) == j
         return @inbounds isassigned(A.du, i)
     else
         return true
     end
 end
 
-@inline function Base.isstored(A::Tridiagonal, i::Int, j::Int)
+@inline function Base.isstored(A::Tridiagonal, i::Signed, j::Signed)
     @boundscheck checkbounds(A, i, j)
     if i == j
         return @inbounds Base.isstored(A.d, i)
-    elseif i == j + 1
+    elseif i == j + oneunit(j)
         return @inbounds Base.isstored(A.dl, j)
-    elseif i + 1 == j
+    elseif i + oneunit(i) == j
         return @inbounds Base.isstored(A.du, i)
     else
         return false
     end
 end
 
-@inline function getindex(A::Tridiagonal{T}, i::Int, j::Int) where T
+@inline function getindex(A::Tridiagonal{T}, i::Signed, j::Signed) where T
     @boundscheck checkbounds(A, i, j)
     if i == j
         return @inbounds A.d[i]
-    elseif i == j + 1
+    elseif i == j + oneunit(j)
         return @inbounds A.dl[j]
-    elseif i + 1 == j
+    elseif i + oneunit(i) == j
         return @inbounds A.du[i]
     else
         return diagzero(A, i, j)
@@ -771,13 +886,13 @@ end
     end
 end
 
-@inline function setindex!(A::Tridiagonal, x, i::Integer, j::Integer)
+@inline function setindex!(A::Tridiagonal, x, i::Signed, j::Signed)
     @boundscheck checkbounds(A, i, j)
     if i == j
         @inbounds A.d[i] = x
-    elseif i - j == 1
+    elseif isone(i - j)
         @inbounds A.dl[j] = x
-    elseif j - i == 1
+    elseif isone(j - i)
         @inbounds A.du[i] = x
     elseif !iszero(x)
         throw(ArgumentError(LazyString(lazy"cannot set entry ($i, $j) off ",
@@ -824,29 +939,6 @@ end
 
 iszero(M::Tridiagonal) = iszero(M.dl) && iszero(M.d) && iszero(M.du)
 isone(M::Tridiagonal) = iszero(M.dl) && all(isone, M.d) && iszero(M.du)
-Base.@constprop :aggressive function istriu(M::Tridiagonal, k::Integer=0)
-    if k <= -1
-        return true
-    elseif k == 0
-        return iszero(M.dl)
-    elseif k == 1
-        return iszero(M.dl) && iszero(M.d)
-    else # k >= 2
-        return iszero(M.dl) && iszero(M.d) && iszero(M.du)
-    end
-end
-Base.@constprop :aggressive function istril(M::Tridiagonal, k::Integer=0)
-    if k >= 1
-        return true
-    elseif k == 0
-        return iszero(M.du)
-    elseif k == -1
-        return iszero(M.du) && iszero(M.d)
-    else # k <= -2
-        return iszero(M.du) && iszero(M.d) && iszero(M.dl)
-    end
-end
-isdiag(M::Tridiagonal) = iszero(M.dl) && iszero(M.du)
 
 function tril!(M::Tridiagonal{T}, k::Integer=0) where T
     n = length(M.d)
@@ -925,12 +1017,18 @@ end
 ==(A::Tridiagonal, B::Tridiagonal) = (A.dl==B.dl) && (A.d==B.d) && (A.du==B.du)
 function ==(A::Tridiagonal, B::SymTridiagonal)
     iseq = all(Iterators.map((x, y) -> x == transpose(y), A.du, A.dl))
-    iseq = iseq && A.du == _evview(B)
+    iseq = iseq && A.du == B.ev
     iseq && all(Iterators.map((x, y) -> x == symmetric(y, :U), A.d, B.dv))
 end
 ==(A::SymTridiagonal, B::Tridiagonal) = B == A
 
-det(A::Tridiagonal) = det_usmani(A.dl, A.d, A.du)
+function det(A::Tridiagonal; shift::Number=false)
+    Tout = _dettype(eltype(A))
+    dl2 = convert(AbstractVector{Tout}, A.dl)
+    d2 = convert(AbstractVector{Tout}, A.d)
+    du2 = convert(AbstractVector{Tout}, A.du)
+    return det_usmani(dl2, d2, du2; shift)
+end
 
 AbstractMatrix{T}(M::Tridiagonal) where {T} = Tridiagonal{T}(M)
 AbstractMatrix{T}(M::Tridiagonal{T}) where {T} = copy(M)
@@ -945,7 +1043,7 @@ end
 
 Base._sum(A::Tridiagonal, ::Colon) = sum(A.d) + sum(A.dl) + sum(A.du)
 function Base._sum(A::SymTridiagonal, ::Colon)
-    se = sum(_evview(A))
+    se = sum(A.ev)
     symmetric(sum(A.dv), :U) + se + transpose(se)
 end
 
@@ -1060,10 +1158,12 @@ in `B`, returning the result. In the process, the diagonals of `A` are overwritt
 """
 function ldiv!(A::Tridiagonal, B::AbstractVecOrMat)
     LinearAlgebra.require_one_based_indexing(B)
+    checkaliasing(B, A)
     n = size(A, 1)
     if n != size(B,1)
         throw(DimensionMismatch(lazy"matrix has dimensions ($n,$n) but right hand side has $(size(B,1)) rows"))
     end
+    iszero(n) && return B
     nrhs = size(B, 2)
 
     # Initialize variables
@@ -1122,7 +1222,7 @@ end
 # combinations of Tridiagonal and Symtridiagonal
 # copyto! for matching axes
 function _copyto_banded!(A::Tridiagonal, B::SymTridiagonal)
-    Bev = _evview(B)
+    Bev = B.ev
     A.du .= Bev
     # Broadcast identity for numbers to access the faster copyto! path
     # This uses the fact that transpose(x::Number) = x and symmetric(x::Number) = x
@@ -1133,7 +1233,7 @@ end
 function _copyto_banded!(A::SymTridiagonal, B::Tridiagonal)
     issymmetric(B) || throw(ArgumentError("cannot copy an asymmetric Tridiagonal matrix to a SymTridiagonal"))
     A.dv .= B.d
-    _evview(A) .= B.du
+    A.ev .= B.du
     return A
 end
 
@@ -1162,6 +1262,7 @@ end
 # Tridiagonal
 
 function _opnorm1Inf(A::Tridiagonal, p)
+    isempty(A.d) && return norm(A.d)
     size(A, 1) == 1 && return norm(first(A.d))
     case = p == Inf
     lowerrange, upperrange = case ? (1:length(A.dl)-1, 2:length(A.dl)) : (2:length(A.dl), 1:length(A.dl)-1)
@@ -1178,14 +1279,16 @@ end
 # SymTridiagonal
 
 function _opnorm1Inf(A::SymTridiagonal, p::Real)
-    size(A, 1) == 1 && return norm(first(A.dv))
+    dv = _diagview(A)
+    isempty(dv) && return norm(dv)
+    size(A, 1) == 1 && return norm(first(dv))
     lowerrange, upperrange = 1:length(A.ev)-1, 2:length(A.ev)
-    normfirst, normend = norm(first(A.dv))+norm(first(A.ev)), norm(last(A.ev))+norm(last(A.dv))
+    normfirst, normend = norm(first(dv))+norm(first(A.ev)), norm(last(A.ev))+norm(last(dv))
     size(A, 1) == 2 && return max(normfirst, normend)
     return max(
                 mapreduce(t -> sum(norm, t),
                     max,
-                    zip(view(A.dv, (2:length(A.dv)-1)), view(A.ev, lowerrange), view(A.ev, upperrange))
+                    zip(view(dv, (2:length(dv)-1)), view(A.ev, lowerrange), view(A.ev, upperrange))
                 ),
                 normfirst, normend)
 end

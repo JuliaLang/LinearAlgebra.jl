@@ -208,7 +208,7 @@ Stacktrace:
 """
 lu!(A::AbstractMatrix, pivot::Union{RowMaximum,NoPivot,RowNonZero} = lupivottype(eltype(A));
     check::Bool = true, allowsingular::Bool = false) = generic_lufact!(A, pivot; check, allowsingular)
-function generic_lufact!(A::AbstractMatrix{T}, pivot::Union{RowMaximum,NoPivot,RowNonZero} = lupivottype(T), ipiv::AbstractVector{BlasInt} = Vector{BlasInt}(undef,min(size(A)...));
+function generic_lufact!(A::AbstractMatrix{T}, pivot::Union{RowMaximum,NoPivot,RowNonZero} = lupivottype(T), ipiv::AbstractVector{BlasInt} = similar(A, BlasInt, min(size(A)...));
                          check::Bool = true, allowsingular::Bool = false) where {T}
     check && LAPACK.chkfinite(A)
     # Extract values
@@ -396,8 +396,8 @@ U factor (rank-deficient):
  0.0  0.0
 ```
 """
-lu(A::AbstractMatrix{T}, args...; kwargs...) where {T} =
-    _lu(_lucopy(A, lutype(T)), args...; kwargs...)
+lu(A::AbstractMatrix, args...; kwargs...) =
+    _lu(_lucopy(A, lutype(_valeltype(A))), args...; kwargs...)
 # TODO: remove for Julia v2.0
 @deprecate lu(A::AbstractMatrix, ::Val{true}; check::Bool = true) lu(A, RowMaximum(); check=check)
 @deprecate lu(A::AbstractMatrix, ::Val{false}; check::Bool = true) lu(A, NoPivot(); check=check)
@@ -549,35 +549,45 @@ function _swap_cols!(B::AbstractMatrix, i::Integer, j::Integer)
 end
 
 function rdiv!(A::AbstractVecOrMat, B::LU)
+    checkaliasing(A, B)
     rdiv!(rdiv!(A, UpperTriangular(B.factors)), UnitLowerTriangular(B.factors))
     _apply_inverse_ipiv_cols!(B, A)
 end
 
 ldiv!(A::LU{T,<:StridedMatrix}, B::StridedVecOrMat{T}) where {T<:BlasFloat} =
-    LAPACK.getrs!('N', A.factors, A.ipiv, B)
+    (checkaliasing(B, A); LAPACK.getrs!('N', A.factors, A.ipiv, B))
 
 function ldiv!(A::LU, B::AbstractVecOrMat)
+    checkaliasing(B, A)
     _apply_ipiv_rows!(A, B)
     ldiv!(UpperTriangular(A.factors), ldiv!(UnitLowerTriangular(A.factors), B))
 end
 
 ldiv!(transA::TransposeFactorization{T,<:LU{T,<:StridedMatrix}}, B::StridedVecOrMat{T}) where {T<:BlasFloat} =
-    (A = transA.parent; LAPACK.getrs!('T', A.factors, A.ipiv, B))
+    (checkaliasing(B, transA); (A = transA.parent; LAPACK.getrs!('T', A.factors, A.ipiv, B)))
 
 function ldiv!(transA::TransposeFactorization{<:Any,<:LU}, B::AbstractVecOrMat)
+    checkaliasing(B, transA)
     A = transA.parent
     ldiv!(transpose(UnitLowerTriangular(A.factors)), ldiv!(transpose(UpperTriangular(A.factors)), B))
     _apply_inverse_ipiv_rows!(A, B)
 end
 
 ldiv!(adjA::AdjointFactorization{T,<:LU{T,<:StridedMatrix}}, B::StridedVecOrMat{T}) where {T<:BlasComplex} =
-    (A = adjA.parent; LAPACK.getrs!('C', A.factors, A.ipiv, B))
+    (checkaliasing(B, adjA); (A = adjA.parent; LAPACK.getrs!('C', A.factors, A.ipiv, B)))
 
 function ldiv!(adjA::AdjointFactorization{<:Any,<:LU}, B::AbstractVecOrMat)
+    checkaliasing(B, adjA)
     A = adjA.parent
     ldiv!(adjoint(UnitLowerTriangular(A.factors)), ldiv!(adjoint(UpperTriangular(A.factors)), B))
     _apply_inverse_ipiv_rows!(A, B)
 end
+
+lmul!(A::LU, B::AbstractVecOrMat) =
+    _apply_inverse_ipiv_rows!(A, lmul!(UnitLowerTriangular(A.factors), lmul!(UpperTriangular(A.factors), B)))
+
+rmul!(B::AbstractMatrix, A::LU) =
+    rmul!(rmul!(_apply_ipiv_cols!(A, B), UnitLowerTriangular(A.factors)), UpperTriangular(A.factors))
 
 (\)(A::AdjointFactorization{T,<:LU{T,<:StridedMatrix}}, B::Adjoint{T,<:StridedVecOrMat{T}}) where {T<:BlasComplex} =
     LAPACK.getrs!('C', A.parent.factors, A.parent.ipiv, copy(B))
@@ -633,7 +643,7 @@ function lu!(A::Tridiagonal{T,V}, pivot::Union{RowMaximum,NoPivot} = RowMaximum(
     else
         du2 = similar(A.d, max(0, n-2))::V
     end
-    _lu_tridiag!(A.dl, A.d, A.du, du2, Vector{BlasInt}(undef, n), pivot, check, allowsingular)
+    _lu_tridiag!(A.dl, A.d, A.du, du2, similar(A.d, BlasInt, n), pivot, check, allowsingular)
 end
 function lu!(F::LU{<:Any,<:Tridiagonal}, A::Tridiagonal, pivot::Union{RowMaximum,NoPivot} = RowMaximum();
         check::Bool = true, allowsingular::Bool = false)
@@ -740,11 +750,13 @@ end
 
 # See dgtts2.f
 function ldiv!(A::LU{T,Tridiagonal{T,V}}, B::AbstractVecOrMat) where {T,V}
+    checkaliasing(B, A)
     require_one_based_indexing(B)
     n = size(A,1)
     if n != size(B,1)
         throw(DimensionMismatch(lazy"matrix has dimensions ($n,$n) but right hand side has $(size(B,1)) rows"))
     end
+    iszero(n) && return B
     nrhs = size(B,2)
     dl = A.factors.dl
     d = A.factors.d
@@ -772,6 +784,7 @@ function ldiv!(A::LU{T,Tridiagonal{T,V}}, B::AbstractVecOrMat) where {T,V}
 end
 
 function ldiv!(transA::TransposeFactorization{<:Any,<:LU{T,Tridiagonal{T,V}}}, B::AbstractVecOrMat) where {T,V}
+    checkaliasing(B, transA)
     require_one_based_indexing(B)
     A = transA.parent
     n = size(A,1)
@@ -809,6 +822,7 @@ end
 
 # Ac_ldiv_B!(A::LU{T,Tridiagonal{T}}, B::AbstractVecOrMat) where {T<:Real} = At_ldiv_B!(A,B)
 function ldiv!(adjA::AdjointFactorization{<:Any,<:LU{T,Tridiagonal{T,V}}}, B::AbstractVecOrMat) where {T,V}
+    checkaliasing(B, adjA)
     require_one_based_indexing(B)
     A = adjA.parent
     n = size(A,1)
@@ -845,6 +859,65 @@ function ldiv!(adjA::AdjointFactorization{<:Any,<:LU{T,Tridiagonal{T,V}}}, B::Ab
 end
 
 rdiv!(B::AbstractMatrix, A::LU{T,Tridiagonal{T,V}}) where {T,V} = transpose(ldiv!(transpose(A), transpose(B)))
+
+# reverses the steps of ldiv!(::LU{T,Tridiagonal{T,V}}, B)
+function lmul!(A::LU{T,Tridiagonal{T,V}}, B::AbstractVecOrMat) where {T,V}
+    require_one_based_indexing(B)
+    n = size(A,1)
+    if n != size(B,1)
+        throw(DimensionMismatch(lazy"matrix has dimensions ($n,$n) but right hand side has $(size(B,1)) rows"))
+    end
+    (; dl, d, du, du2) = A.factors
+    ipiv = A.ipiv
+    @inbounds for j in axes(B,2)
+        for i = 1:n-2
+            B[i,j] = d[i]*B[i,j] + du[i]*B[i+1,j] + du2[i]*B[i+2,j]
+        end
+        if n > 1
+            B[n-1,j] = d[n-1]*B[n-1,j] + du[n-1]*B[n,j]
+        end
+        B[n,j] = d[n]*B[n,j]
+        for i = n-1:-1:1
+            if ipiv[i] == i
+                B[i+1,j] += dl[i]*B[i,j]
+            else
+                tmp = B[i,j]
+                B[i,j] = B[i+1,j] + dl[i]*tmp
+                B[i+1,j] = tmp
+            end
+        end
+    end
+    return B
+end
+
+function rmul!(B::AbstractMatrix, A::LU{T,Tridiagonal{T,V}}) where {T,V}
+    require_one_based_indexing(B)
+    n = size(A,1)
+    if n != size(B,2)
+        throw(DimensionMismatch(lazy"matrix has dimensions ($n,$n) but left hand side has $(size(B,2)) columns"))
+    end
+    (; dl, d, du, du2) = A.factors
+    ipiv = A.ipiv
+    @inbounds for i in axes(B,1)
+        for j = 1:n-1
+            if ipiv[j] == j
+                B[i,j] += B[i,j+1]*dl[j]
+            else
+                tmp = B[i,j]
+                B[i,j] = tmp*dl[j] + B[i,j+1]
+                B[i,j+1] = tmp
+            end
+        end
+        for j = n:-1:3
+            B[i,j] = B[i,j]*d[j] + B[i,j-1]*du[j-1] + B[i,j-2]*du2[j-2]
+        end
+        if n > 1
+            B[i,2] = B[i,2]*d[2] + B[i,1]*du[1]
+        end
+        B[i,1] = B[i,1]*d[1]
+    end
+    return B
+end
 
 # Conversions
 AbstractMatrix(F::LU) = (F.L * F.U)[invperm(F.p),:]
@@ -890,3 +963,6 @@ AbstractMatrix(F::LU{T,Tridiagonal{T,V}}) where {T,V} = Tridiagonal(F)
 AbstractArray(F::LU{T,Tridiagonal{T,V}}) where {T,V} = AbstractMatrix(F)
 Matrix(F::LU{T,Tridiagonal{T,V}}) where {T,V} = Array(AbstractArray(F))
 Array(F::LU{T,Tridiagonal{T,V}}) where {T,V} = Matrix(F)
+
+# the arrays the factorization is stored in, for the aliasing checks (see `deepmightalias`)
+aliasparts(F::LU) = (aliasparts(getfield(F, :factors))..., aliasparts(getfield(F, :ipiv))...)

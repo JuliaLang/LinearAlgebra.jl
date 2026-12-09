@@ -153,6 +153,15 @@ uppertriangular(U::UpperOrUnitUpperTriangular) = U
 lowertriangular(U::LowerOrUnitLowerTriangular) = U
 
 Base.dataids(A::UpperOrLowerTriangular) = Base.dataids(A.data)
+aliasparts(A::UpperOrLowerTriangular) = aliasparts(A.data)
+# e.g. in `lmul!(A, B::UpperTriangular)` and `ldiv!(A, B::UpperTriangular)`, which write to
+# `parent(B)`; a wrapper reads its parent at the same positions, or a constant
+_isinplace(Y, B::UpperOrLowerTriangular) = Y === B || _isinplace(Y, parent(B))
+lmulinplace(::AbstractTriangular, α, β) = isone(α) && iszero(β)
+rmulinplace(::AbstractTriangular, α, β) = isone(α) && iszero(β)
+# the kernels for two triangular factors apply the left one in place
+_rmulinplace(::AbstractTriangular, ::AbstractTriangular, α, β) = false
+_isstructured(::AbstractTriangular) = true
 
 function Matrix{T}(U::UpperOrLowerTriangular) where {T}
     M = Matrix{T}(undef, size(U))
@@ -166,7 +175,7 @@ imag(A::UpperTriangular{<:Any,<:StridedMaybeAdjOrTransMat}) = imag.(A)
 imag(A::LowerTriangular{<:Any,<:StridedMaybeAdjOrTransMat}) = imag.(A)
 function imag(A::UnitLowerTriangular)
     L = LowerTriangular(A.data)
-    Lim = similar(L) # must be mutable to set diagonals to zero
+    Lim = similar(L, real(eltype(L))) # must be mutable to set diagonals to zero
     Lim .= imag.(L)
     for i in axes(Lim,1)
         Lim[i,i] = zero(Lim[i,i])
@@ -175,7 +184,7 @@ function imag(A::UnitLowerTriangular)
 end
 function imag(A::UnitUpperTriangular)
     U = UpperTriangular(A.data)
-    Uim = similar(U) # must be mutable to set diagonals to zero
+    Uim = similar(U, real(eltype(U))) # must be mutable to set diagonals to zero
     Uim .= imag.(U)
     for i in axes(Uim,1)
         Uim[i,i] = zero(Uim[i,i])
@@ -232,13 +241,13 @@ _shouldforwardindex(U::LowerTriangular, row::Integer, col::Integer) = row >= col
 _shouldforwardindex(U::UnitUpperTriangular, row::Integer, col::Integer) = row < col
 _shouldforwardindex(U::UnitLowerTriangular, row::Integer, col::Integer) = row > col
 
-Base.isassigned(A::UpperOrLowerTriangular, i::Int, j::Int) =
+Base.isassigned(A::UpperOrLowerTriangular, i::Signed, j::Signed) =
     _shouldforwardindex(A, i, j) ? isassigned(A.data, i, j) : true
 
-Base.isstored(A::UpperOrLowerTriangular, i::Int, j::Int) =
+Base.isstored(A::UpperOrLowerTriangular, i::Signed, j::Signed) =
     _shouldforwardindex(A, i, j) ? Base.isstored(A.data, i, j) : false
 
-@propagate_inbounds function getindex(A::Union{UnitLowerTriangular{T}, UnitUpperTriangular{T}}, i::Int, j::Int) where {T}
+@propagate_inbounds function getindex(A::Union{UnitLowerTriangular{T}, UnitUpperTriangular{T}}, i::Signed, j::Signed) where {T}
     if _shouldforwardindex(A, i, j)
         A.data[i,j]
     else
@@ -246,7 +255,7 @@ Base.isstored(A::UpperOrLowerTriangular, i::Int, j::Int) =
         ifelse(i == j, oneunit(T), zero(T))
     end
 end
-@propagate_inbounds function getindex(A::Union{LowerTriangular, UpperTriangular}, i::Int, j::Int)
+@propagate_inbounds function getindex(A::Union{LowerTriangular, UpperTriangular}, i::Signed, j::Signed)
     if _shouldforwardindex(A, i, j)
         A.data[i,j]
     else
@@ -293,7 +302,7 @@ end
         lazy"cannot set index ($i, $j) on the diagonal of a $Tn matrix to a non-unit value ($x)"))
 end
 
-@propagate_inbounds function setindex!(A::UpperTriangular, x, i::Integer, j::Integer)
+@propagate_inbounds function setindex!(A::UpperTriangular, x, i::Signed, j::Signed)
     if _shouldforwardindex(A, i, j)
         A.data[i,j] = x
     else
@@ -307,7 +316,7 @@ end
     return A
 end
 
-@propagate_inbounds function setindex!(A::UnitUpperTriangular, x, i::Integer, j::Integer)
+@propagate_inbounds function setindex!(A::UnitUpperTriangular, x, i::Signed, j::Signed)
     if _shouldforwardindex(A, i, j)
         A.data[i,j] = x
     else
@@ -325,7 +334,7 @@ end
     return A
 end
 
-@propagate_inbounds function setindex!(A::LowerTriangular, x, i::Integer, j::Integer)
+@propagate_inbounds function setindex!(A::LowerTriangular, x, i::Signed, j::Signed)
     if _shouldforwardindex(A, i, j)
         A.data[i,j] = x
     else
@@ -339,7 +348,7 @@ end
     return A
 end
 
-@propagate_inbounds function setindex!(A::UnitLowerTriangular, x, i::Integer, j::Integer)
+@propagate_inbounds function setindex!(A::UnitLowerTriangular, x, i::Signed, j::Signed)
     if _shouldforwardindex(A, i, j)
         A.data[i,j] = x
     else
@@ -356,6 +365,9 @@ end
     end
     return A
 end
+
+_zero_triangular_half_str(::Type{<:UpperOrUnitUpperTriangular}) = "lower"
+_zero_triangular_half_str(::Type{<:LowerOrUnitLowerTriangular}) = "upper"
 
 @noinline function throw_setindex_structuralzero_error(T::DataType, @nospecialize(x))
     Ts = _zero_triangular_half_str(T)
@@ -396,8 +408,8 @@ function Base.replace_in_print_matrix(A::Union{LowerTriangular,UnitLowerTriangul
     return i >= j ? s : Base.replace_with_centered_mark(s)
 end
 
-istril(A::UnitLowerTriangular, k::Integer=0) = k >= 0
-istriu(A::UnitUpperTriangular, k::Integer=0) = k <= 0
+istril(A::UnitLowerTriangular, k::Integer=0) = isempty(A) || k >= 0
+istriu(A::UnitUpperTriangular, k::Integer=0) = isempty(A) || k <= 0
 Base.@constprop :aggressive function istril(A::LowerTriangular, k::Integer=0)
     k >= 0 && return true
     return _istril(A, k)
@@ -431,9 +443,9 @@ istriu(A::Adjoint, k::Integer=0) = istril(A.parent, -k)
 istriu(A::Transpose, k::Integer=0) = istril(A.parent, -k)
 
 istril(U::UpperTriangular, k::Integer=0) = istril(parent(U), max(-1, k))
-istril(U::UnitUpperTriangular, k::Integer=0) = k < 0 ? false : istril(parent(U), k)
+istril(U::UnitUpperTriangular, k::Integer=0) = !isempty(U) && k < 0 ? false : istril(parent(U), k)
 istriu(U::LowerTriangular, k::Integer=0) = istriu(parent(U), min(1, k))
-istriu(U::UnitLowerTriangular, k::Integer=0) = k > 0 ? false : istriu(parent(U), k)
+istriu(U::UnitLowerTriangular, k::Integer=0) = !isempty(U) && k > 0 ? false : istriu(parent(U), k)
 
 function tril!(A::UpperTriangular{T}, k::Integer=0) where {T}
     if k < 0
@@ -556,7 +568,7 @@ diag(A::Union{UnitLowerTriangular, UnitUpperTriangular}) = fill(oneunit(eltype(A
 -(A::UpperTriangular) = UpperTriangular(-A.data)
 function -(A::UnitLowerTriangular)
     Adata = A.data
-    Anew = similar(Adata) # must be mutable, even if Adata is not
+    Anew = similar(Adata, promote_op(-, eltype(Adata))) # must be mutable, even if Adata is not
     @. Anew = -Adata
     for i in axes(A, 1)
         Anew[i, i] = -A[i, i]
@@ -565,7 +577,7 @@ function -(A::UnitLowerTriangular)
 end
 function -(A::UnitUpperTriangular)
     Adata = A.data
-    Anew = similar(Adata) # must be mutable, even if Adata is not
+    Anew = similar(Adata, promote_op(-, eltype(Adata))) # must be mutable, even if Adata is not
     @. Anew = -Adata
     for i in axes(A, 1)
         Anew[i, i] = -A[i, i]
@@ -665,6 +677,7 @@ function copy!(dest::StridedMatrix, U::UpperOrLowerTriangular)
 end
 
 @propagate_inbounds function _copy!(dest::StridedMatrix, U::UpperOrLowerTriangular)
+    U = Base.unalias(dest, U) # the second copy reads the diagonal of `U` after the first one wrote it
     copytrito!(dest, parent(U), U isa UpperOrUnitUpperTriangular ? 'U' : 'L')
     copytrito!(dest, U, U isa UpperOrUnitUpperTriangular ? 'L' : 'U')
     return dest
@@ -899,13 +912,11 @@ function dot(x::AbstractVector, A::UpperTriangular, y::AbstractVector)
     r = dot(x₁, A[1,1], y[1])
     @inbounds for j in axes(A, 2)[2:end]
         yj = y[j]
-        if !iszero(yj)
-            temp = adjoint(A[1,j]) * x₁
-            @simd for i in 2:j
-                temp += adjoint(A[i,j]) * x[i]
-            end
-            r += dot(temp, yj)
+        temp = adjoint(A[1,j]) * x₁
+        @simd for i in 2:j
+            temp += adjoint(A[i,j]) * x[i]
         end
+        r += dot(temp, yj)
     end
     return r
 end
@@ -920,14 +931,12 @@ function dot(x::AbstractVector, A::UnitUpperTriangular, y::AbstractVector)
     r = dot(x₁, y[1])
     @inbounds for j in axes(A, 2)[2:end]
         yj = y[j]
-        if !iszero(yj)
-            temp = adjoint(A[1,j]) * x₁
-            @simd for i in 2:j-1
-                temp += adjoint(A[i,j]) * x[i]
-            end
-            r += dot(temp, yj)
-            r += dot(x[j], yj)
+        temp = adjoint(A[1,j]) * x₁
+        @simd for i in 2:j-1
+            temp += adjoint(A[i,j]) * x[i]
         end
+        r += dot(temp, yj)
+        r += dot(x[j], yj)
     end
     return r
 end
@@ -941,13 +950,11 @@ function dot(x::AbstractVector, A::LowerTriangular, y::AbstractVector)
     r = zero(typeof(dot(first(x), first(A), first(y))))
     @inbounds for j in axes(A, 2)
         yj = y[j]
-        if !iszero(yj)
-            temp = adjoint(A[j,j]) * x[j]
-            @simd for i in j+1:lastindex(A,1)
-                temp += adjoint(A[i,j]) * x[i]
-            end
-            r += dot(temp, yj)
+        temp = adjoint(A[j,j]) * x[j]
+        @simd for i in j+1:lastindex(A,1)
+            temp += adjoint(A[i,j]) * x[i]
         end
+        r += dot(temp, yj)
     end
     return r
 end
@@ -961,13 +968,11 @@ function dot(x::AbstractVector, A::UnitLowerTriangular, y::AbstractVector)
     r = zero(typeof(dot(first(x), first(y))))
     @inbounds for j in axes(A, 2)
         yj = y[j]
-        if !iszero(yj)
-            temp = x[j]
-            @simd for i in j+1:lastindex(A,1)
-                temp += adjoint(A[i,j]) * x[i]
-            end
-            r += dot(temp, yj)
+        temp = x[j]
+        @simd for i in j+1:lastindex(A,1)
+            temp += adjoint(A[i,j]) * x[i]
         end
+        r += dot(temp, yj)
     end
     return r
 end
@@ -1043,6 +1048,11 @@ function +(A::UnitLowerTriangular, B::UnitLowerTriangular)
 end
 +(A::UpperOrLowerTriangular, B::UpperOrLowerTriangular) = full(A) + full(B)
 +(A::AbstractTriangular, B::AbstractTriangular) = copyto!(similar(parent(A), size(A)), A) + copyto!(similar(parent(B), size(B)), B)
+
+zero(A::UpperTriangular) = UpperTriangular(zero(parent(A)))
+zero(A::LowerTriangular) = LowerTriangular(zero(parent(A)))
+zero(A::UnitUpperTriangular) = zero(UpperTriangular(parent(A)))
+zero(A::UnitLowerTriangular) = zero(LowerTriangular(parent(A)))
 
 function -(A::UpperTriangular, B::UpperTriangular)
     (parent(A) isa StridedMatrix || parent(B) isa StridedMatrix) && return A .- B
@@ -1196,22 +1206,30 @@ _trimul!(C::AbstractMatrix, A::AbstractTriangular, B::UpperOrLowerTriangular) =
     generic_mattrimul!(C, uplo_char(B), isunit_char(B), _wrapperop(parent(B)), A, _unwrap_at(parent(B)))
 
 # methods for LinearAlgebra.jl's own triangular types, to avoid `istriu` checks
-lmul!(A::UpperOrLowerTriangular, B::AbstractVecOrMat) = @inline _trimul!(B, A, B)
+function lmul!(A::UpperOrLowerTriangular, B::AbstractVecOrMat)
+    checkaliasing(B, A)
+    @inline _trimul!(B, A, B)
+end
 function lmul!(A::AbstractTriangular, B::AbstractVecOrMat)
     if istriu(A)
-        _trimul!(B, uppertriangular(A), B)
+        lmul!(uppertriangular(A), B)
     else
-        _trimul!(B, lowertriangular(A), B)
+        lmul!(lowertriangular(A), B)
     end
 end
-rmul!(A::AbstractMatrix, B::UpperOrLowerTriangular) = @inline _trimul!(A, A, B)
+function rmul!(A::AbstractMatrix, B::UpperOrLowerTriangular)
+    checkaliasing(A, B)
+    @inline _trimul!(A, A, B)
+end
 function rmul!(A::AbstractMatrix, B::AbstractTriangular)
     if istriu(B)
-        _trimul!(A, A, uppertriangular(B))
+        rmul!(A, uppertriangular(B))
     else
-        _trimul!(A, A, lowertriangular(B))
+        rmul!(A, lowertriangular(B))
     end
 end
+rmul!(A::UpperOrLowerTriangular, B::UpperOrLowerTriangular) =
+    generic_mattrimul!(A, uplo_char(B), isunit_char(B), _wrapperop(parent(B)), A, _unwrap_at(parent(B)))
 
 for TC in (:AbstractVector, :AbstractMatrix)
     @eval @inline function _mul!(C::$TC, A::AbstractTriangular, B::AbstractVector, alpha::Number, beta::Number)
@@ -1237,8 +1255,8 @@ for (TA, TB) in ((:AbstractTriangular, :AbstractMatrix),
     end
 end
 
-generic_matmatmul_NN!(C, A, B, alpha, beta) = generic_matmatmul!(C, 'N', 'N', A, B, alpha, beta)
-# Optimization for strided matrices, where we know that _generic_matmatmul! will be taken 
+generic_matmatmul_NN!(C, A, B, alpha, beta) = mul!(C, 'N', 'N', A, B, alpha, beta)
+# Optimization for strided matrices, where we know that _generic_matmatmul! will be taken
 for (TA, TB) in ((:UpperOrLowerTriangularStrided, :StridedMatrix),
                     (:StridedMatrix, :UpperOrLowerTriangularStrided),
                     (:UpperOrLowerTriangularStrided, :UpperOrLowerTriangularStrided)
@@ -1246,7 +1264,8 @@ for (TA, TB) in ((:UpperOrLowerTriangularStrided, :StridedMatrix),
     @eval generic_matmatmul_NN!(C, A::$TA, B::$TB, alpha, beta) = _generic_matmatmul!(C, A, B, alpha, beta)
 end
 
-ldiv!(C::AbstractVecOrMat, A::AbstractTriangular, B::AbstractVecOrMat) = _ldiv!(C, A, B)
+ldiv!(C::AbstractVecOrMat, A::AbstractTriangular, B::AbstractVecOrMat) =
+    (checkaliasing(C, A); _ldiv!(C, A, B))
 # generic fallback for AbstractTriangular, directs to 2-arg [l/r]div!
 _ldiv!(C::AbstractVecOrMat, A::AbstractTriangular, B::AbstractVecOrMat) =
     ldiv!(A, _copy_or_copyto!(C, B))
@@ -1258,18 +1277,26 @@ _ldiv!(C::AbstractVecOrMat, A::UpperOrLowerTriangular, B::AbstractVecOrMat) =
 _rdiv!(C::AbstractMatrix, A::AbstractMatrix, B::UpperOrLowerTriangular) =
     generic_mattridiv!(C, uplo_char(B), isunit_char(B), _wrapperop(parent(B)), A, _unwrap_at(parent(B)))
 
+function ldiv!(A::UpperOrLowerTriangular, B::AbstractVecOrMat)
+    checkaliasing(B, A)
+    @inline _ldiv!(B, A, B)
+end
 function ldiv!(A::AbstractTriangular, B::AbstractVecOrMat)
     if istriu(A)
-        _ldiv!(B, uppertriangular(A), B)
+        ldiv!(uppertriangular(A), B)
     else
-        _ldiv!(B, lowertriangular(A), B)
+        ldiv!(lowertriangular(A), B)
     end
+end
+function rdiv!(A::AbstractMatrix, B::UpperOrLowerTriangular)
+    checkaliasing(A, B)
+    @inline _rdiv!(A, A, B)
 end
 function rdiv!(A::AbstractMatrix, B::AbstractTriangular)
     if istriu(B)
-        _rdiv!(A, A, uppertriangular(B))
+        rdiv!(A, uppertriangular(B))
     else
-        _rdiv!(A, A, lowertriangular(B))
+        rdiv!(A, lowertriangular(B))
     end
 end
 
@@ -1298,6 +1325,10 @@ for (cty, aty, bty) in ((:UpperTriangular, :UpperTriangular, :UpperTriangular),
     end
 end
 
+# inverse is generally dense: only strided parents keep their array type
+_inv_identity(A::UpperOrLowerTriangularStrided, ::Type{S}) where {S} = copyto!(similar(A, S, size(A)), I)
+_inv_identity(A::AbstractTriangular, ::Type{S}) where {S} = Matrix{S}(I, size(A))
+
 for (t, uploc, isunitc) in ((:LowerTriangular, 'L', 'N'),
                             (:UnitLowerTriangular, 'L', 'U'),
                             (:UpperTriangular, 'U', 'N'),
@@ -1310,7 +1341,7 @@ for (t, uploc, isunitc) in ((:LowerTriangular, 'L', 'N'),
         function inv(A::$t{T}) where {T}
             S = typeof(inv(oneunit(T)))
             if S <: BlasFloat || S === T # i.e. A is unitless
-                $t(ldiv!(convert(AbstractArray{S}, A), Matrix{S}(I, size(A))))
+                $t(ldiv!(convert(AbstractArray{S}, A), _inv_identity(A, S)))
             else
                 J = (one(T)*I)(size(A, 1))
                 $t(ldiv!(similar(A, S, size(A)), A, J))
@@ -1324,9 +1355,9 @@ for (t, uploc, isunitc) in ((:LowerTriangular, 'L', 'N'),
         # Condition numbers
         function cond(A::$t{<:BlasFloat,<:StridedMatrix}, p::Real=2)
             checksquare(A)
-            if p == 1
+            if p == 1 && !isempty(A)
                 return inv(LAPACK.trcon!('O', $uploc, $isunitc, A.data))
-            elseif p == Inf
+            elseif p == Inf && !isempty(A)
                 return inv(LAPACK.trcon!('I', $uploc, $isunitc, A.data))
             else # use fallback
                 return cond(copy!(similar(parent(A)), A), p)
@@ -1336,32 +1367,44 @@ for (t, uploc, isunitc) in ((:LowerTriangular, 'L', 'N'),
 end
 
 # multiplication
-generic_trimatmul!(c::StridedVector{T}, uploc, isunitc, tfun::Function, A::StridedMatrix{T}, b::AbstractVector{T}) where {T<:BlasFloat} =
-    BLAS.trmv!(uploc, tfun === identity ? 'N' : tfun === transpose ? 'T' : 'C', isunitc, A, c === b ? c : copy!(c, b))
-function generic_trimatmul!(C::StridedMatrix{T}, uploc, isunitc, tfun::Function, A::StridedMatrix{T}, B::AbstractMatrix{T}) where {T<:BlasFloat}
-    if stride(C,1) == stride(A,1) == 1
+function generic_trimatmul!(c::StridedVector{T}, uploc, isunitc, tfun::F, A::StridedMatrix{T}, b::AbstractVector) where {T<:BlasFloat, F<:Function}
+    if stride(A,1) == 1 && _fullstride2(A)
+        BLAS.trmv!(uploc, tfun === identity ? 'N' : tfun === transpose ? 'T' : 'C', isunitc, A, c === b ? c : copy!(c, b))
+    else # incompatible with BLAS
+        @invoke generic_trimatmul!(c::AbstractVecOrMat, uploc, isunitc, tfun::Function, A::AbstractMatrix, b::AbstractVecOrMat)
+    end
+end
+function generic_trimatmul!(C::StridedMatrix{T}, uploc, isunitc, tfun::F, A::StridedMatrix{T}, B::AbstractMatrix) where {T<:BlasFloat, F<:Function}
+    if stride(C,1) == stride(A,1) == 1 && _fullstride2(C) && _fullstride2(A)
         BLAS.trmm!('L', uploc, tfun === identity ? 'N' : tfun === transpose ? 'T' : 'C', isunitc, one(T), A, C === B ? C : copy!(C, B))
     else # incompatible with BLAS
         @invoke generic_trimatmul!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractMatrix)
     end
 end
-function generic_mattrimul!(C::StridedMatrix{T}, uploc, isunitc, tfun::Function, A::AbstractMatrix{T}, B::StridedMatrix{T}) where {T<:BlasFloat}
-    if stride(C,1) == stride(B,1) == 1
+function generic_mattrimul!(C::StridedMatrix{T}, uploc, isunitc, tfun::F, A::AbstractMatrix, B::StridedMatrix{T}) where {T<:BlasFloat, F<:Function}
+    if stride(C,1) == stride(B,1) == 1 && _fullstride2(C) && _fullstride2(B)
         BLAS.trmm!('R', uploc, tfun === identity ? 'N' : tfun === transpose ? 'T' : 'C', isunitc, one(T), B, C === A ? C : copy!(C, A))
     else # incompatible with BLAS
         @invoke generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractMatrix)
     end
 end
 # division
-function generic_trimatdiv!(C::StridedVecOrMat{T}, uploc, isunitc, tfun::Function, A::StridedMatrix{T}, B::AbstractVecOrMat{T}) where {T<:BlasFloat}
-    if stride(C,1) == stride(A,1) == 1
-        LAPACK.trtrs!(uploc, tfun === identity ? 'N' : tfun === transpose ? 'T' : 'C', isunitc, A, C === B ? C : _copy_or_copyto!(C, B))
-    else # incompatible with LAPACK
+function generic_trimatdiv!(C::StridedVector{T}, uploc, isunitc, tfun::F, A::StridedMatrix{T}, B::AbstractVector) where {T<:BlasFloat, F<:Function}
+    if stride(A,1) == 1 && _fullstride2(A)
+        BLAS.trsv!(uploc, tfun === identity ? 'N' : tfun === transpose ? 'T' : 'C', isunitc, A, C === B ? C : copyto!(C, B))
+    else # incompatible with BLAS
         @invoke generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractVecOrMat)
     end
 end
-function generic_mattridiv!(C::StridedMatrix{T}, uploc, isunitc, tfun::Function, A::AbstractMatrix{T}, B::StridedMatrix{T}) where {T<:BlasFloat}
-    if stride(C,1) == stride(B,1) == 1
+function generic_trimatdiv!(C::StridedMatrix{T}, uploc, isunitc, tfun::F, A::StridedMatrix{T}, B::AbstractMatrix) where {T<:BlasFloat, F<:Function}
+    if stride(C,1) == stride(A,1) == 1 && _fullstride2(C) && _fullstride2(A)
+        BLAS.trsm!('L', uploc, tfun === identity ? 'N' : tfun === transpose ? 'T' : 'C', isunitc, one(T), A, C === B ? C : _copy_or_copyto!(C, B))
+    else # incompatible with BLAS
+        @invoke generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractMatrix)
+    end
+end
+function generic_mattridiv!(C::StridedMatrix{T}, uploc, isunitc, tfun::F, A::AbstractMatrix, B::StridedMatrix{T}) where {T<:BlasFloat, F<:Function}
+    if stride(C,1) == stride(B,1) == 1 && _fullstride2(C) && _fullstride2(B)
         BLAS.trsm!('R', uploc, tfun === identity ? 'N' : tfun === transpose ? 'T' : 'C', isunitc, one(T), B, C === A ? C : copy!(C, A))
     else # incompatible with BLAS
         @invoke generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractMatrix)
@@ -1377,23 +1420,20 @@ end
 
 # Eigensystems
 ## Notice that trecv works for quasi-triangular matrices and therefore the lower sub diagonal must be zeroed before calling the subroutine
-function eigvecs(A::UpperTriangular{<:BlasFloat,<:StridedMatrix})
-    LAPACK.trevc!('R', 'A', BlasInt[], triu!(A.data))
+# permute and scale, as for general matrices, have no effect on triangular ones
+function eigvecs(A::UpperTriangular{<:BlasFloat,<:StridedMatrix}; permute::Bool=true, scale::Bool=true, sortby = eigsortby)
+    vecs = eigvec_normalize!(LAPACK.trevc!('R', 'A', BlasInt[], Matrix(A)))
+    return sorteig!(diag(A), vecs, sortby)[2]
 end
-function eigvecs(A::UnitUpperTriangular{<:BlasFloat,<:StridedMatrix})
-    for i in axes(A, 1)
-        A.data[i,i] = 1
-    end
-    LAPACK.trevc!('R', 'A', BlasInt[], triu!(A.data))
+function eigvecs(A::UnitUpperTriangular{<:BlasFloat,<:StridedMatrix}; permute::Bool=true, scale::Bool=true, sortby = nothing)
+    eigvec_normalize!(LAPACK.trevc!('R', 'A', BlasInt[], Matrix(A)))
 end
-function eigvecs(A::LowerTriangular{<:BlasFloat,<:StridedMatrix})
-    LAPACK.trevc!('L', 'A', BlasInt[], copy(tril!(A.data)'))
+function eigvecs(A::LowerTriangular{<:BlasFloat,<:StridedMatrix}; permute::Bool=true, scale::Bool=true, sortby = eigsortby)
+    vecs = eigvec_normalize!(LAPACK.trevc!('L', 'A', BlasInt[], Matrix(A')))
+    return sorteig!(diag(A), vecs, sortby)[2]
 end
-function eigvecs(A::UnitLowerTriangular{<:BlasFloat,<:StridedMatrix})
-    for i in axes(A, 1)
-        A.data[i,i] = 1
-    end
-    LAPACK.trevc!('L', 'A', BlasInt[], copy(tril!(A.data)'))
+function eigvecs(A::UnitLowerTriangular{<:BlasFloat,<:StridedMatrix}; permute::Bool=true, scale::Bool=true, sortby = nothing)
+    eigvec_normalize!(LAPACK.trevc!('L', 'A', BlasInt[], Matrix(A')))
 end
 
 ####################
@@ -1455,16 +1495,24 @@ for (t, unitt) in ((UpperTriangular, UnitUpperTriangular),
 end
 
 ## Generic triangular multiplication
-function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractVecOrMat)
+# The multiplicative identity of the elements of a triangular matrix A, for a unit diagonal and
+# to convert units. For numbers, it is determined by the element type, and computed once. For
+# other elements, like matrices of variable size, it is computed from the diagonal element A[i,i].
+_oneunit(::Type{T}) where {T<:Number} = oneunit(T)
+_oneunit(::Type) = nothing
+_oneunit(oA, A, i) = oA
+_oneunit(::Nothing, A, i) = oneunit(A[i,i])
+
+function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
     require_one_based_indexing(C, A, B)
     matmul_size_check(size(C), size(A), size(B))
-    oA = oneunit(eltype(A))
+    oA = _oneunit(eltype(A))
     unit = isunitc == 'U'
     @inbounds if uploc == 'U'
         if tfun === identity
             for j in axes(B,2)
                 for i in axes(A,1)
-                    Cij = (unit ? oA : A[i,i]) * B[i,j]
+                    Cij = (unit ? _oneunit(oA, A, i) : A[i,i]) * B[i,j]
                     for k in i + 1:lastindex(B,1)
                         Cij += A[i,k] * B[k,j]
                     end
@@ -1474,7 +1522,7 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
         else # tfun in (transpose, adjoint)
             for j in axes(B,2)
                 for i in reverse(axes(B,1))
-                    Cij = (unit ? oA : tfun(A[i,i])) * B[i,j]
+                    Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
                     for k in firstindex(B,1):i - 1
                         Cij += tfun(A[k,i]) * B[k,j]
                     end
@@ -1486,7 +1534,7 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
         if tfun === identity
             for j in axes(B,2)
                 for i in reverse(axes(A,1))
-                    Cij = (unit ? oA : A[i,i]) * B[i,j]
+                    Cij = (unit ? _oneunit(oA, A, i) : A[i,i]) * B[i,j]
                     for k in firstindex(B,1):i - 1
                         Cij += A[i,k] * B[k,j]
                     end
@@ -1496,7 +1544,7 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
         else # tfun in (transpose, adjoint)
             for j in axes(B,2)
                 for i in axes(A,2)
-                    Cij = (unit ? oA : tfun(A[i,i])) * B[i,j]
+                    Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
                     for k in i + 1:lastindex(B,1)
                         Cij += tfun(A[k,i]) * B[k,j]
                     end
@@ -1512,12 +1560,12 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
     require_one_based_indexing(C, xA, B)
     matmul_size_check(size(C), size(xA), size(B))
     A = parent(xA)
-    oA = oneunit(eltype(A))
+    oA = _oneunit(eltype(A))
     unit = isunitc == 'U'
     @inbounds if uploc == 'U'
         for j in axes(B,2)
             for i in axes(A,1)
-                Cij = (unit ? oA : conj(A[i,i])) * B[i,j]
+                Cij = (unit ? _oneunit(oA, A, i) : conj(A[i,i])) * B[i,j]
                 for k in i + 1:lastindex(B,1)
                     Cij += conj(A[i,k]) * B[k,j]
                 end
@@ -1527,7 +1575,7 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
     else # uploc == 'L'
         for j in axes(B,2)
             for i in reverse(axes(A,1))
-                Cij = (unit ? oA : conj(A[i,i])) * B[i,j]
+                Cij = (unit ? _oneunit(oA, A, i) : conj(A[i,i])) * B[i,j]
                 for k in firstindex(B,1):i - 1
                     Cij += conj(A[i,k]) * B[k,j]
                 end
@@ -1538,16 +1586,16 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
     return C
 end
 
-function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractMatrix)
+function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractMatrix) where {F<:Function}
     require_one_based_indexing(C, A, B)
     matmul_size_check(size(C), size(A), size(B))
-    oB = oneunit(eltype(B))
+    oB = _oneunit(eltype(B))
     unit = isunitc == 'U'
     @inbounds if uploc == 'U'
         if tfun === identity
             for i in axes(A,1)
                 for j in reverse(axes(B,2))
-                    Cij = A[i,j] * (unit ? oB : B[j,j])
+                    Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : B[j,j])
                     for k in firstindex(A,2):j - 1
                         Cij += A[i,k] * B[k,j]
                     end
@@ -1557,7 +1605,7 @@ function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A
         else # tfun in (transpose, adjoint)
             for i in axes(A,1)
                 for j in axes(B,1)
-                    Cij = A[i,j] * (unit ? oB : tfun(B[j,j]))
+                    Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : tfun(B[j,j]))
                     for k in j + 1:lastindex(A,2)
                         Cij += A[i,k] * tfun(B[j,k])
                     end
@@ -1569,7 +1617,7 @@ function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A
         if tfun === identity
             for i in axes(A,1)
                 for j in axes(B,2)
-                    Cij = A[i,j] * (unit ? oB : B[j,j])
+                    Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : B[j,j])
                     for k in j + 1:lastindex(A,2)
                         Cij += A[i,k] * B[k,j]
                     end
@@ -1579,7 +1627,7 @@ function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A
         else # tfun in (transpose, adjoint)
             for i in axes(A,1)
                 for j in reverse(axes(B,1))
-                    Cij = A[i,j] * (unit ? oB : tfun(B[j,j]))
+                    Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : tfun(B[j,j]))
                     for k in firstindex(A,2):j - 1
                         Cij += A[i,k] * tfun(B[j,k])
                     end
@@ -1595,12 +1643,12 @@ function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, ::Function, A::Ab
     require_one_based_indexing(C, A, xB)
     matmul_size_check(size(C), size(A), size(xB))
     B = parent(xB)
-    oB = oneunit(eltype(B))
+    oB = _oneunit(eltype(B))
     unit = isunitc == 'U'
     @inbounds if uploc == 'U'
         for i in axes(A,1)
             for j in reverse(axes(B,2))
-                Cij = A[i,j] * (unit ? oB : conj(B[j,j]))
+                Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : conj(B[j,j]))
                 for k in firstindex(A,2):j - 1
                     Cij += A[i,k] * conj(B[k,j])
                 end
@@ -1610,7 +1658,7 @@ function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, ::Function, A::Ab
     else # uploc == 'L'
         for i in axes(A,1)
             for j in axes(B,2)
-                Cij = A[i,j] * (unit ? oB : conj(B[j,j]))
+                Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : conj(B[j,j]))
                 for k in j + 1:lastindex(A,2)
                     Cij += A[i,k] * conj(B[k,j])
                 end
@@ -1625,6 +1673,9 @@ end
 
 @inline _ustrip(a) = oneunit(a) \ a
 @inline _ustrip(a::Union{AbstractFloat,Integer,Complex,Rational}) = a
+# blocks, which need not be square, are stripped elementwise
+_ustrip(a::AbstractArray{<:Union{AbstractFloat,Integer,Complex,Rational}}) = a
+_ustrip(a::AbstractArray) = _ustrip.(a)
 
 # manually hoisting b[j] significantly improves performance as of Dec 2015
 # manually eliding bounds checking significantly improves performance as of Dec 2015
@@ -1632,8 +1683,9 @@ end
 # does not significantly impact performance as of Dec 2015
 # in the transpose and conjugate transpose naive substitution variants,
 # accumulating in z rather than b[j,k] significantly improves performance as of Dec 2015
-function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractVecOrMat)
+function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
     require_one_based_indexing(C, A, B)
+    checkoverlap(C, B)
     mA, nA = size(A)
     m = size(B, 1)
     if nA != m
@@ -1643,7 +1695,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of right hand side, $(size(B))"))
     end
     iszero(mA) && return C
-    oA = oneunit(eltype(A))
+    oA = _oneunit(eltype(A))
     @inbounds if uploc == 'U'
         if isunitc == 'N'
             if tfun === identity
@@ -1653,7 +1705,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
                     Cm = C[m,k] = amm \ B[m,k]
                     # fill C-column
                     for i in reverse(axes(B,1))[2:end]
-                        C[i,k] = oA \ B[i,k] - _ustrip(A[i,m]) * Cm
+                        C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(A[i,m]) * Cm
                     end
                     for j in reverse(axes(B,1))[2:end]
                         ajj = A[j,j]
@@ -1680,10 +1732,10 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
         else # isunitc == 'U'
             if tfun === identity
                 for k in axes(B,2)
-                    Cm = C[m,k] = oA \ B[m,k]
+                    Cm = C[m,k] = _oneunit(oA, A, m) \ B[m,k]
                     # fill C-column
                     for i in reverse(axes(B,1))[2:end]
-                        C[i,k] = oA \ B[i,k] - _ustrip(A[i,m]) * Cm
+                        C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(A[i,m]) * Cm
                     end
                     for j in reverse(axes(B,1))[2:end]
                         Cj = C[j,k]
@@ -1699,7 +1751,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
                         for i in firstindex(A,1):j-1
                             Bj -= tfun(A[i,j]) * C[i,k]
                         end
-                        C[j,k] = oA \ Bj
+                        C[j,k] = _oneunit(oA, A, j) \ Bj
                     end
                 end
             end
@@ -1713,7 +1765,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
                     C1 = C[1,k] = a11 \ B[1,k]
                     # fill C-column
                     for i in axes(B,1)[2:end]
-                        C[i,k] = oA \ B[i,k] - _ustrip(A[i,1]) * C1
+                        C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(A[i,1]) * C1
                     end
                     for j in axes(B,1)[2:end]
                         ajj = A[j,j]
@@ -1740,10 +1792,10 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
         else # isunitc == 'U'
             if tfun === identity
                 for k in axes(B,2)
-                    C1 = C[1,k] = oA \ B[1,k]
+                    C1 = C[1,k] = _oneunit(oA, A, 1) \ B[1,k]
                     # fill C-column
                     for i in axes(B,1)[2:end]
-                        C[i,k] = oA \ B[i,k] - _ustrip(A[i,1]) * C1
+                        C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(A[i,1]) * C1
                     end
                     for j in axes(B,1)[2:end]
                         Cj = C[j,k]
@@ -1759,7 +1811,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::Function,
                         for i in j+1:lastindex(A,1)
                             Bj -= tfun(A[i,j]) * C[i,k]
                         end
-                        C[j,k] = oA \ Bj
+                        C[j,k] = _oneunit(oA, A, j) \ Bj
                     end
                 end
             end
@@ -1771,6 +1823,7 @@ end
 function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA::AdjOrTrans, B::AbstractVecOrMat)
     A = parent(xA)
     require_one_based_indexing(C, A, B)
+    checkoverlap(C, B)
     mA, nA = size(A)
     m = size(B, 1)
     if nA != m
@@ -1780,7 +1833,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of right hand side, $(size(B))"))
     end
     iszero(mA) && return C
-    oA = oneunit(eltype(A))
+    oA = _oneunit(eltype(A))
     @inbounds if uploc == 'U'
         if isunitc == 'N'
             for k in axes(B,2)
@@ -1789,7 +1842,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
                 Cm = C[m,k] = amm \ B[m,k]
                 # fill C-column
                 for i in reverse(axes(B,1))[2:end]
-                    C[i,k] = oA \ B[i,k] - _ustrip(conj(A[i,m])) * Cm
+                    C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(conj(A[i,m])) * Cm
                 end
                 for j in reverse(axes(B,1))[2:end]
                     ajj = conj(A[j,j])
@@ -1802,10 +1855,10 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
             end
         else # isunitc == 'U'
             for k in axes(B,2)
-                Cm = C[m,k] = oA \ B[m,k]
+                Cm = C[m,k] = _oneunit(oA, A, m) \ B[m,k]
                 # fill C-column
                 for i in reverse(axes(B,1))[2:end]
-                    C[i,k] = oA \ B[i,k] - _ustrip(conj(A[i,m])) * Cm
+                    C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(conj(A[i,m])) * Cm
                 end
                 for j in reverse(axes(B,1))[2:end]
                     Cj = C[j,k]
@@ -1823,7 +1876,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
                 C1 = C[1,k] = a11 \ B[1,k]
                 # fill C-column
                 for i in axes(B,1)[2:end]
-                    C[i,k] = oA \ B[i,k] - _ustrip(conj(A[i,1])) * C1
+                    C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(conj(A[i,1])) * C1
                 end
                 for j in axes(A,2)[2:end]
                     ajj = conj(A[j,j])
@@ -1836,12 +1889,12 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
             end
         else # isunitc == 'U'
             for k in axes(B,2)
-                C1 = C[1,k] = oA \ B[1,k]
+                C1 = C[1,k] = _oneunit(oA, A, 1) \ B[1,k]
                 # fill C-column
                 for i in axes(B,1)[2:end]
-                    C[i,k] = oA \ B[i,k] - _ustrip(conj(A[i,1])) * C1
+                    C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(conj(A[i,1])) * C1
                 end
-                for j in axes(A,2)
+                for j in axes(A,2)[2:end]
                     Cj = C[j,k]
                     for i in j+1:lastindex(A,1)
                         C[i,k] -= _ustrip(conj(A[i,j])) * Cj
@@ -1853,7 +1906,7 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
     return C
 end
 
-function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A::AbstractMatrix, B::AbstractMatrix)
+function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractMatrix) where {F<:Function}
     require_one_based_indexing(C, A, B)
     n = size(A,2)
     if size(B, 1) != n
@@ -1862,7 +1915,7 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A
     if size(C) != size(A)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of left hand side, $(size(A))"))
     end
-    oB = oneunit(eltype(B))
+    oB = _oneunit(eltype(B))
     unit = isunitc == 'U'
     @inbounds if uploc == 'U'
         if tfun === identity
@@ -1873,7 +1926,7 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A
                         Aij -= C[i,k]*B[k,j]
                     end
                     unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                    C[i,j] = Aij / (unit ? oB : B[j,j])
+                    C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : B[j,j])
                 end
             end
         else # tfun in (adjoint, transpose)
@@ -1884,7 +1937,7 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A
                         Aij -= C[i,k]*tfun(B[j,k])
                     end
                     unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                    C[i,j] = Aij / (unit ? oB : tfun(B[j,j]))
+                    C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : tfun(B[j,j]))
                 end
             end
         end
@@ -1897,7 +1950,7 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A
                         Aij -= C[i,k]*B[k,j]
                     end
                     unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                    C[i,j] = Aij / (unit ? oB : B[j,j])
+                    C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : B[j,j])
                 end
             end
         else # tfun in (adjoint, transpose)
@@ -1908,7 +1961,7 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::Function, A
                         Aij -= C[i,k]*tfun(B[j,k])
                     end
                     unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                    C[i,j] = Aij / (unit ? oB : tfun(B[j,j]))
+                    C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : tfun(B[j,j]))
                 end
             end
         end
@@ -1925,7 +1978,7 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, ::Function, A::Ab
     if size(C) != size(A)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of left hand side, $(size(A))"))
     end
-    oB = oneunit(eltype(B))
+    oB = _oneunit(eltype(B))
     unit = isunitc == 'U'
     if uploc == 'U'
         @inbounds for i in axes(A,1)
@@ -1935,7 +1988,7 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, ::Function, A::Ab
                     Aij -= C[i,k]*conj(B[k,j])
                 end
                 unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                C[i,j] = Aij / (unit ? oB : conj(B[j,j]))
+                C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : conj(B[j,j]))
             end
         end
     else # uploc == 'L'
@@ -1946,18 +1999,20 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, ::Function, A::Ab
                     Aij -= C[i,k]*conj(B[k,j])
                 end
                 unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                C[i,j] = Aij / (unit ? oB : conj(B[j,j]))
+                C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : conj(B[j,j]))
             end
         end
     end
     return C
 end
 
-# these are needed because we don't keep track of left- and right-multiplication in tritrimul!
-rmul!(A::UpperTriangular, B::UpperTriangular)     = UpperTriangular(rmul!(triu!(A.data), B))
-rmul!(A::UpperTriangular, B::UnitUpperTriangular) = UpperTriangular(rmul!(triu!(A.data), B))
-rmul!(A::LowerTriangular, B::LowerTriangular)     = LowerTriangular(rmul!(tril!(A.data), B))
-rmul!(A::LowerTriangular, B::UnitLowerTriangular) = LowerTriangular(rmul!(tril!(A.data), B))
+# structure-preserving products are computed in the parent, where BLAS may apply
+for (TA, TB) in ((:UpperTriangular, :UpperTriangular), (:UpperTriangular, :UnitUpperTriangular),
+                 (:UnitUpperTriangular, :UnitUpperTriangular),
+                 (:LowerTriangular, :LowerTriangular), (:LowerTriangular, :UnitLowerTriangular),
+                 (:UnitLowerTriangular, :UnitLowerTriangular))
+    @eval rmul!(A::$TA, B::$TB) = (checkaliasing(A, B); $TA(rmul!(full!(A), B)))
+end
 
 # Promotion
 ## Promotion methods in matmul don't apply to triangular multiplication since
@@ -1970,72 +2025,63 @@ _inner_type_promotion(op, ::Type{TA}, ::Type{TB}) where {TA<:Integer,TB<:Integer
     promote_op(matprod, TA, TB)
 _inner_type_promotion(op, ::Type{TA}, ::Type{TB}) where {TA,TB} =
     promote_op(op, TA, TB)
+
+matop_dest(::typeof(\), A::UnitUpperOrUnitLowerTriangular, B) =
+    similar(B, _inner_type_promotion(\, eltype(A), eltype(B)), size(B))
+
+matop_dest(::typeof(/), A, B::UnitUpperOrUnitLowerTriangular) =
+    similar(A, _inner_type_promotion(/, eltype(A), eltype(B)), size(A))
 ## The general promotion methods
+function mul(A::UpperOrLowerTriangular, B::AbstractMatrix)
+    require_one_based_indexing(B)
+    if size(A, 2) != size(B, 1)
+        throw(DimensionMismatch(lazy"second dimension of left hand side A, $(size(A, 2)), and first dimension of right hand side B, $(size(B, 1)), must be equal"))
+    end
+    C = matop_dest(*, A, B)
+    Ap = (eltype(C) <: BlasFloat && parent(A) isa StridedMatrix) ? convert(AbstractArray{eltype(C)}, A) : A
+    mul!(C, Ap, B)
+    postop_proc(*, C, Ap, B)
+end
+function mul(A::AbstractMatrix, B::UpperOrLowerTriangular)
+    require_one_based_indexing(A)
+    if size(B, 1) != size(A, 2)
+        throw(DimensionMismatch(lazy"right hand side B needs first dimension of size $(size(A,2)), has size $(size(B,1))"))
+    end
+    C = matop_dest(*, A, B)
+    Bp = (eltype(C) <: BlasFloat && parent(B) isa StridedMatrix) ? convert(AbstractArray{eltype(C)}, B) : B
+    mul!(C, A, Bp)
+    postop_proc(*, C, A, Bp)
+end
+mul(A::UpperOrLowerTriangular, B::UpperOrLowerTriangular) =
+    @invoke mul(A::typeof(A), B::AbstractMatrix)
+
 for mat in (:AbstractVector, :AbstractMatrix)
-    ### Left division with triangle to the left hence rhs cannot be transposed. No quotients.
-    @eval function \(A::Union{UnitUpperTriangular,UnitLowerTriangular}, B::$mat)
+    @eval function \(A::UpperOrLowerTriangular, B::$mat)
         require_one_based_indexing(B)
-        TAB = _inner_type_promotion(\, eltype(A), eltype(B))
-        ldiv!(similar(B, TAB, size(B)), A, B)
+        C = matop_dest(\, A, B)
+        # promote eltype of A in case BLAS becomes accessible
+        Ap = (eltype(C) <: BlasFloat && parent(A) isa StridedMatrix) ? convert(AbstractArray{eltype(C)}, A) : A
+        ldiv!(C, Ap, B)
+        postop_proc(\, C, Ap, B)
     end
-    ### Left division with triangle to the left hence rhs cannot be transposed. Quotients.
-    @eval function \(A::Union{UpperTriangular,LowerTriangular}, B::$mat)
-        require_one_based_indexing(B)
-        TAB = promote_op(\, eltype(A), eltype(B))
-        ldiv!(similar(B, TAB, size(B)), A, B)
-    end
-    ### Right division with triangle to the right hence lhs cannot be transposed. No quotients.
-    @eval function /(A::$mat, B::Union{UnitUpperTriangular, UnitLowerTriangular})
+    @eval function /(A::$mat, B::UpperOrLowerTriangular)
         require_one_based_indexing(A)
-        TAB = _inner_type_promotion(/, eltype(A), eltype(B))
-        _rdiv!(similar(A, TAB, size(A)), A, B)
-    end
-    ### Right division with triangle to the right hence lhs cannot be transposed. Quotients.
-    @eval function /(A::$mat, B::Union{UpperTriangular,LowerTriangular})
-        require_one_based_indexing(A)
-        TAB = promote_op(/, eltype(A), eltype(B))
-        _rdiv!(similar(A, TAB, size(A)), A, B)
+        C = matop_dest(/, A, B)
+        # promote eltype of B in case BLAS becomes accessible
+        Bp = (eltype(C) <: BlasFloat && parent(B) isa StridedMatrix) ? convert(AbstractArray{eltype(C)}, B) : B
+        _rdiv!(C, A, Bp)
+        postop_proc(/, C, A, Bp)
     end
 end
 
-## Some Triangular-Triangular cases. We might want to write tailored methods
-## for these cases, but I'm not sure it is worth it.
-for f in (:mul, :\)
-    @eval begin
-        ($f)(A::LowerTriangular, B::LowerTriangular) =
-            LowerTriangular(@invoke $f(A::LowerTriangular, B::AbstractMatrix))
-        ($f)(A::LowerTriangular, B::UnitLowerTriangular) =
-            LowerTriangular(@invoke $f(A::LowerTriangular, B::AbstractMatrix))
-        ($f)(A::UnitLowerTriangular, B::LowerTriangular) =
-            LowerTriangular(@invoke $f(A::UnitLowerTriangular, B::AbstractMatrix))
-        ($f)(A::UnitLowerTriangular, B::UnitLowerTriangular) =
-            UnitLowerTriangular(@invoke $f(A::UnitLowerTriangular, B::AbstractMatrix))
-        ($f)(A::UpperTriangular, B::UpperTriangular) =
-            UpperTriangular(@invoke $f(A::UpperTriangular, B::AbstractMatrix))
-        ($f)(A::UpperTriangular, B::UnitUpperTriangular) =
-            UpperTriangular(@invoke $f(A::UpperTriangular, B::AbstractMatrix))
-        ($f)(A::UnitUpperTriangular, B::UpperTriangular) =
-            UpperTriangular(@invoke $f(A::UnitUpperTriangular, B::AbstractMatrix))
-        ($f)(A::UnitUpperTriangular, B::UnitUpperTriangular) =
-            UnitUpperTriangular(@invoke $f(A::UnitUpperTriangular, B::AbstractMatrix))
-    end
-end
-(/)(A::LowerTriangular, B::LowerTriangular) =
-    LowerTriangular(@invoke /(A::AbstractMatrix, B::LowerTriangular))
-(/)(A::LowerTriangular, B::UnitLowerTriangular) =
-    LowerTriangular(@invoke /(A::AbstractMatrix, B::UnitLowerTriangular))
-(/)(A::UnitLowerTriangular, B::LowerTriangular) =
-    LowerTriangular(@invoke /(A::AbstractMatrix, B::LowerTriangular))
-(/)(A::UnitLowerTriangular, B::UnitLowerTriangular) =
-    UnitLowerTriangular(@invoke /(A::AbstractMatrix, B::UnitLowerTriangular))
-(/)(A::UpperTriangular, B::UpperTriangular) =
-    UpperTriangular(@invoke /(A::AbstractMatrix, B::UpperTriangular))
-(/)(A::UpperTriangular, B::UnitUpperTriangular) =
-    UpperTriangular(@invoke /(A::AbstractMatrix, B::UnitUpperTriangular))
-(/)(A::UnitUpperTriangular, B::UpperTriangular) =
-    UpperTriangular(@invoke /(A::AbstractMatrix, B::UpperTriangular))
-(/)(A::UnitUpperTriangular, B::UnitUpperTriangular) =
-    UnitUpperTriangular(@invoke /(A::AbstractMatrix, B::UnitUpperTriangular))
+postop_proc(::MulOrDiv, C, ::LowerTriangular, ::LowerTriangular) = LowerTriangular(C)
+postop_proc(::MulOrDiv, C, ::LowerTriangular, ::UnitLowerTriangular) = LowerTriangular(C)
+postop_proc(::MulOrDiv, C, ::UnitLowerTriangular, ::LowerTriangular) = LowerTriangular(C)
+postop_proc(::MulOrDiv, C, ::UnitLowerTriangular, ::UnitLowerTriangular) = UnitLowerTriangular(C)
+postop_proc(::MulOrDiv, C, ::UpperTriangular, ::UpperTriangular) = UpperTriangular(C)
+postop_proc(::MulOrDiv, C, ::UpperTriangular, ::UnitUpperTriangular) = UpperTriangular(C)
+postop_proc(::MulOrDiv, C, ::UnitUpperTriangular, ::UpperTriangular) = UpperTriangular(C)
+postop_proc(::MulOrDiv, C, ::UnitUpperTriangular, ::UnitUpperTriangular) = UnitUpperTriangular(C)
 
 # Complex matrix power for upper triangular factor, see:
 #   Higham and Lin, "A Schur-Padé algorithm for fractional powers of a Matrix",
@@ -2116,8 +2162,8 @@ powm(A::LowerTriangular, p::Real) = copy(transpose(powm!(copy(transpose(A)), p::
 # Based on the code available at http://eprints.ma.man.ac.uk/1851/02/logm.zip,
 # Copyright (c) 2011, Awad H. Al-Mohy and Nicholas J. Higham
 # Julia version relicensed with permission from original authors
-log(A::UpperTriangular{T}) where {T<:BlasFloat} = log_quasitriu(A)
-log(A::UnitUpperTriangular{T}) where {T<:BlasFloat} = log_quasitriu(A)
+log(A::UpperTriangular{T}) where {T<:Union{Real,Complex}} = log_quasitriu(float(A))
+log(A::UnitUpperTriangular{T}) where {T<:Union{Real,Complex}} = log_quasitriu(float(A))
 log(A::LowerTriangular) = copy(transpose(log(copy(transpose(A)))))
 log(A::UnitLowerTriangular) = copy(transpose(log(copy(transpose(A)))))
 
@@ -2125,15 +2171,9 @@ function log_quasitriu(A0::AbstractMatrix{T}) where T<:BlasFloat
     # allocate real A if log(A) will be real and complex A otherwise
     checksquare(A0)
     if isreal(A0) && (!istriu(A0) || !any(x -> real(x) < zero(real(T)), diag(A0)))
-        A = T <: Complex ? real(A0) : copy(A0)
+        A = _log_quasitriu_copy(real(T), A0)
     else
-        A = T <: Complex ? copy(A0) : complex(A0)
-    end
-    if A0 isa UnitUpperTriangular
-        A = UpperTriangular(parent(A))
-        @inbounds for i in axes(A,1)
-            A[i,i] = 1
-        end
+        A = _log_quasitriu_copy(complex(T), A0)
     end
     Y0 = _log_quasitriu!(A0, A)
     # return complex result for complex input
@@ -2145,6 +2185,11 @@ function log_quasitriu(A0::AbstractMatrix{T}) where T<:BlasFloat
         return Y
     end
 end
+# The copy of A0 that _log_quasitriu! overwrites. For a triangular A0, it is upper triangular with
+# dense storage, also if the parent of A0 is banded, since the logarithm fills the upper triangle,
+# and it has zeros below the diagonal, which _sqrt_quasitriu! reads in the parent.
+_log_quasitriu_copy(::Type{S}, A0::Union{UpperTriangular,UnitUpperTriangular}) where {S} = UpperTriangular(Matrix{S}(A0))
+_log_quasitriu_copy(::Type{S}, A0::AbstractMatrix) where {S} = Matrix{S}(A0)
 # type-stable implementation of log_quasitriu
 # A is a copy of A0 that is overwritten while computing the result. It has the same eltype
 # as the result.
@@ -2164,7 +2209,7 @@ function _log_quasitriu!(A0, A)
         R[i,i+1] = i / sqrt((2 * i)^2 - 1)
         R[i+1,i] = R[i,i+1]
     end
-    x,V = eigen(R)
+    x,V = eigen(R; sortby=nothing)
     w = Vector{Float64}(undef, m)
     for i in 1:m
         x[i] = (x[i] + 1) / 2
@@ -2411,24 +2456,26 @@ function _pow_superdiag_quasitriu!(A, A0, p)
         end
         Ak = t(A0[k,k])
         Akp1 = t(A0[k+1,k+1])
+        A0kkp1 = t(A0[k,k+1])
 
         Akp = Ak^p
         Akp1p = Akp1^p
 
         if Ak == Akp1
-            A[k,k+1] = p * A0[k,k+1] * Ak^(p-1)
+            A[k,k+1] = p * A0kkp1 * Ak^(p-1)
         elseif 2 * abs(Ak) < abs(Akp1) || 2 * abs(Akp1) < abs(Ak) || iszero(Akp1 + Ak)
-            A[k,k+1] = A0[k,k+1] * (Akp1p - Akp) / (Akp1 - Ak)
+            A[k,k+1] = A0kkp1 * (Akp1p - Akp) / (Akp1 - Ak)
         else
             logAk = log(Ak)
             logAkp1 = log(Akp1)
             z = (Akp1 - Ak)/(Akp1 + Ak)
             if abs(z) > 1
-                A[k,k+1] = A0[k,k+1] * (Akp1p - Akp) / (Akp1 - Ak)
+                A[k,k+1] = A0kkp1 * (Akp1p - Akp) / (Akp1 - Ak)
             else
                 w = atanh(z) + im * pi * (unw(logAkp1-logAk) - unw(log1p(z)-log1p(-z)))
                 dd = 2 * exp(p*(logAk+logAkp1)/2) * sinh(p*w) / (Akp1 - Ak);
-                A[k,k+1] = A0[k,k+1] * dd
+                # for a real A, dd is real, unless an entry is NaN
+                A[k,k+1] = A0kkp1 * (t <: Real ? real(dd) : dd)
             end
         end
         k += 1
@@ -2650,8 +2697,9 @@ end
 
 # End of auxiliary functions for matrix logarithm and matrix power
 
-sqrt(A::UpperTriangular) = sqrt_quasitriu(A)
-function sqrt(A::UnitUpperTriangular{T}) where T
+sqrt(A::UpperTriangular; check::Bool=true) = sqrt_quasitriu(A, diagview(A); check) # matrix is upper triangular, so eigenvalues are just the diagonals
+# shouldn't need to do a check for UnitUpperTriangular because the eigenvalues are all 1, flag included so the function call lines up
+function sqrt(A::UnitUpperTriangular{T}; check=true) where T
     B = A.data
     t = typeof(sqrt(zero(T)))
     R = Matrix{t}(I, size(A))
@@ -2668,14 +2716,16 @@ function sqrt(A::UnitUpperTriangular{T}) where T
     end
     return UnitUpperTriangular(R)
 end
-sqrt(A::LowerTriangular) = copy(transpose(sqrt(copy(transpose(A)))))
-sqrt(A::UnitLowerTriangular) = copy(transpose(sqrt(copy(transpose(A)))))
+sqrt(A::LowerTriangular; check::Bool=true) = copy(transpose(sqrt(copy(transpose(A)); check)))
+sqrt(A::UnitLowerTriangular; check::Bool=true) = copy(transpose(sqrt(copy(transpose(A)); check)))
 
 # Auxiliary functions for matrix square root
 
 # square root of upper triangular or real upper quasitriangular matrix
-function sqrt_quasitriu(A0; blockwidth = eltype(A0) <: Complex ? 512 : 256)
+# A0 is triangular or quasitriangular matrix, evals is the eigenvalues
+function sqrt_quasitriu(A0, evals::AbstractVector; blockwidth = eltype(A0) <: Complex ? 512 : 256, check::Bool=true)
     n = checksquare(A0)
+
     T = eltype(A0)
     Tr = typeof(sqrt(real(zero(T))))
     Tc = typeof(sqrt(complex(zero(T))))
@@ -2702,6 +2752,19 @@ function sqrt_quasitriu(A0; blockwidth = eltype(A0) <: Complex ? 512 : 256)
         R = zeros(Tc, size(A0))
     end
     _sqrt_quasitriu!(R, A; blockwidth=blockwidth, n=n)
+
+    # check that the algorithm worked
+    if check
+        atol = eps(generic_normInf(evals)) * size(A, 1) # should work for any numeric data type
+        zero_eig = count(x -> abs(x) <= atol, evals) # count eigenvalues ≈ 0
+        if (zero_eig > 1) # in the regime where the algorithm could fail
+            test = generic_normInf(R*R .-= A0) <= eps(typeof(atol))^(1//4) * generic_normInf(A0)
+            if !test
+                throw(DomainError("Failed to produce matrix with X^2≈A. Pass `check=false` to ignore. Matrix has two or more null eigenvalues so square root may be inaccurate or matrix may not have a square root."))
+            end
+        end
+    end
+
     Rc = eltype(A0) <: Real ? R : complex(R)
     if A0 isa UpperTriangular
         return UpperTriangular(Rc)
@@ -2971,19 +3034,20 @@ end
 # End of auxiliary functions for matrix square root
 
 # Generic eigensystems
-eigvals(A::AbstractTriangular) = diag(A)
+# permute and scale, as for general matrices, have no effect on triangular ones
+eigvals(A::AbstractTriangular; permute::Bool=true, scale::Bool=true, sortby = eigsortby) = sorteig!(diag(A), sortby)
 # fallback for unknown types
-function eigvecs(A::AbstractTriangular{<:BlasFloat})
+function eigvecs(A::AbstractTriangular{<:BlasFloat}; permute::Bool=true, scale::Bool=true, sortby = eigsortby)
     if istriu(A)
-        eigvecs(UpperTriangular(Matrix(A)))
+        eigvecs(UpperTriangular(Matrix(A)); sortby)
     else # istril(A)
-        eigvecs(LowerTriangular(Matrix(A)))
+        eigvecs(LowerTriangular(Matrix(A)); sortby)
     end
 end
-function eigvecs(A::AbstractTriangular{T}) where T
+function eigvecs(A::AbstractTriangular{T}; permute::Bool=true, scale::Bool=true, sortby = eigsortby) where T
     TT = promote_type(T, Float32)
     if TT <: BlasFloat
-        return eigvecs(convert(AbstractMatrix{TT}, A))
+        return eigvecs(convert(AbstractMatrix{TT}, A); sortby)
     else
         throw(ArgumentError(lazy"eigvecs type $(typeof(A)) not supported. Please submit a pull request."))
     end
@@ -2994,8 +3058,11 @@ logdet(A::UnitUpperTriangular{T}) where {T} = zero(T)
 logdet(A::UnitLowerTriangular{T}) where {T} = zero(T)
 logabsdet(A::UnitUpperTriangular{T}) where {T} = zero(T), one(T)
 logabsdet(A::UnitLowerTriangular{T}) where {T} = zero(T), one(T)
-det(A::UpperTriangular) = prod(diag(A.data))
-det(A::LowerTriangular) = prod(diag(A.data))
+function det(A::Union{UpperTriangular{T},LowerTriangular{T}}) where T
+    S = promote_type(T, typeof((one(T) * zero(T) + zero(T)) / one(T)))
+    return prod(Base.Fix1(convert, S), diagview(A.data); init=one(S))
+end
+det(A::Union{UpperTriangular{BigInt},LowerTriangular{BigInt}}) = prod(diagview(A.data))
 function logabsdet(A::Union{UpperTriangular{T},LowerTriangular{T}}) where T
     sgn = one(T)
     abs_det = zero(real(T))
@@ -3007,7 +3074,7 @@ function logabsdet(A::Union{UpperTriangular{T},LowerTriangular{T}}) where T
     return abs_det, sgn
 end
 
-eigen(A::AbstractTriangular) = Eigen(eigvals(A), eigvecs(A))
+eigen(A::AbstractTriangular; permute::Bool=true, scale::Bool=true, sortby = eigsortby) = Eigen(sorteig!(eigvals(A; sortby=nothing), eigvecs(A; sortby=nothing), sortby)...)
 
 # Generic singular systems
 for func in (:svd, :svd!, :svdvals)
@@ -3019,18 +3086,15 @@ end
 factorize(A::AbstractTriangular) = A
 
 # disambiguation methods: /(Adjoint of AbsVec, <:AbstractTriangular)
-/(u::AdjointAbsVec, A::Union{LowerTriangular,UpperTriangular}) = adjoint(adjoint(A) \ u.parent)
-/(u::AdjointAbsVec, A::Union{UnitLowerTriangular,UnitUpperTriangular}) = adjoint(adjoint(A) \ u.parent)
+/(u::AdjointAbsVec, A::UpperOrLowerTriangular) = adjoint(adjoint(A) \ u.parent)
 # disambiguation methods: /(Transpose of AbsVec, <:AbstractTriangular)
-/(u::TransposeAbsVec, A::Union{LowerTriangular,UpperTriangular}) = transpose(transpose(A) \ u.parent)
-/(u::TransposeAbsVec, A::Union{UnitLowerTriangular,UnitUpperTriangular}) = transpose(transpose(A) \ u.parent)
+/(u::TransposeAbsVec, A::UpperOrLowerTriangular) = transpose(transpose(A) \ u.parent)
 # disambiguation methods: /(Transpose of AbsVec, Adj/Trans of <:AbstractTriangular)
 for (tritype, comptritype) in ((:LowerTriangular, :UpperTriangular),
                                (:UnitLowerTriangular, :UnitUpperTriangular),
                                (:UpperTriangular, :LowerTriangular),
                                (:UnitUpperTriangular, :UnitLowerTriangular))
     @eval /(u::TransposeAbsVec, A::$tritype{<:Any,<:Adjoint}) = transpose($comptritype(conj(parent(parent(A)))) \ u.parent)
-    @eval /(u::TransposeAbsVec, A::$tritype{<:Any,<:Transpose}) = transpose(transpose(A) \ u.parent)
 end
 
 # Cube root of a 2x2 real-valued matrix with complex conjugate eigenvalues and equal diagonal values.
@@ -3125,5 +3189,5 @@ end
 end
 
 # Cube roots of real-valued triangular matrices
-cbrt(A::UpperTriangular{T}) where {T<:Real} = UpperTriangular(_cbrt_quasi_triu!(Matrix{T}(A)))
-cbrt(A::LowerTriangular{T}) where {T<:Real} = LowerTriangular(_cbrt_quasi_triu!(Matrix{T}(A'))')
+cbrt(A::UpperTriangular{T}) where {T<:Real} = UpperTriangular(_cbrt_quasi_triu!(Matrix{float(T)}(A)))
+cbrt(A::LowerTriangular{T}) where {T<:Real} = LowerTriangular(_cbrt_quasi_triu!(Matrix{float(T)}(A'))')

@@ -5,6 +5,7 @@ module TestHessenberg
 isdefined(Main, :pruned_old_LA) || @eval Main include("prune_old_LA.jl")
 
 using Test, LinearAlgebra, Random
+using LinearAlgebra: _lqmul!, _rqmul!
 
 const TESTDIR = joinpath(dirname(pathof(LinearAlgebra)), "..", "test")
 const TESTHELPERS = joinpath(TESTDIR, "testhelpers", "testhelpers.jl")
@@ -12,6 +13,7 @@ isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 
 using Main.LinearAlgebraTestHelpers.SizedArrays
 using Main.LinearAlgebraTestHelpers.ImmutableArrays
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 # for tuple tests below
 ≅(x,y) = all(p -> p[1] ≈ p[2], zip(x,y))
@@ -69,8 +71,9 @@ let n = 10
         H = UpperHessenberg(Areal)
         @test Array(Hc + H) == Array(Hc) + Array(H)
         @test Array(Hc - H) == Array(Hc) - Array(H)
+        Hi = UpperHessenberg(Int.(Areal .÷ (1/8)))
         @testset "ldiv and rdiv" begin
-            for b in (b_, B_), H in (H, Hc, H', Hc', transpose(Hc))
+            for b in (b_, B_), H in (H, Hc, H', Hc', transpose(Hc), Hi)
                 @test H * (H \ b) ≈ b
                 @test (b' / H) * H ≈ (Matrix(b') / H) * H ≈ b'
                 @test (transpose(b) / H) * H ≈ (Matrix(transpose(b)) / H) * H ≈ transpose(b)
@@ -122,7 +125,8 @@ let n = 10
                 convert(Matrix{eltya}, eltya <: Complex ?
                     complex.(Areal, Aimg) :
                     Areal)
-        A = herm ? Hermitian(A_ + A_') : A_
+        # a parent with entries of `A_` where the wrapper ignores them
+        A = herm ? Hermitian(A_ + A_' + tril(A_, -1) + Diagonal(diag(A_ - A_'))) : A_
 
         H = hessenberg(A)
         @test Hessenberg(H) === H
@@ -132,7 +136,7 @@ let n = 10
         @test size(H.Q) == size(A)
         @test size(H) == size(A)
         @test_throws FieldError H.Z
-        @test convert(Array, H) ≈ A
+        @test Array(H) ≈ A
         @test (H.Q * H.H) * H.Q' ≈ A ≈ (Matrix(H.Q) * Matrix(H.H)) * Matrix(H.Q)'
         @test (H.Q' * A) * H.Q ≈ H.H
         #getindex for HessenbergQ
@@ -144,19 +148,19 @@ let n = 10
         hessstring = sprint((t, s) -> show(t, "text/plain", s), H)
         qstring = sprint((t, s) -> show(t, "text/plain", s), H.Q)
         hstring = sprint((t, s) -> show(t, "text/plain", s), H.H)
-        @test hessstring == "$(summary(H))\nQ factor: $qstring\nH factor:\n$hstring"
+        @test hessstring == "$(summary(H))\nQ factor:\n$qstring\nH factor:\n$hstring"
 
         #iterate
         q,h = H
         @test q == H.Q
         @test h == H.H
 
-        @test convert(Array, 2 * H) ≈ 2 * A ≈ convert(Array, H * 2)
-        @test convert(Array, H + 2I) ≈ A + 2I ≈ convert(Array, 2I + H)
-        @test convert(Array, H + (2+4im)I) ≈ A + (2+4im)I ≈ convert(Array, (2+4im)I + H)
-        @test convert(Array, H - 2I) ≈ A - 2I ≈ -convert(Array, 2I - H)
-        @test convert(Array, -H) == -convert(Array, H)
-        @test convert(Array, 2*(H + (2+4im)I)) ≈ 2A + (4+8im)I
+        @test Array(2 * H) ≈ 2 * A ≈ Array(H * 2)
+        @test Array(H + 2I) ≈ A + 2I ≈ Array(2I + H)
+        @test Array(H + (2+4im)I) ≈ A + (2+4im)I ≈ Array((2+4im)I + H)
+        @test Array(H - 2I) ≈ A - 2I ≈ -Array(2I - H)
+        @test Array(-H) == -Array(H)
+        @test Array(2*(H + (2+4im)I)) ≈ 2A + (4+8im)I
 
         b = convert(Vector{eltype(H)}, b_)
         B = convert(Matrix{eltype(H)}, B_)
@@ -196,7 +200,7 @@ end
     n = 10
     A = Tridiagonal(rand(n-1), rand(n), rand(n-1))
     H = hessenberg(A)
-    @test convert(Array, H) ≈ A
+    @test Array(H) ≈ A
 end
 
 # check logdet on a matrix that has a positive determinant
@@ -294,10 +298,14 @@ end
 end
 
 @testset "multiplication with empty HessenbergQ" begin
-    @test ones(2, 0)*hessenberg(zeros(0,0)).Q == zeros(2,0)
-    @test_throws DimensionMismatch ones(2, 1)*hessenberg(zeros(0,0)).Q
-    @test hessenberg(zeros(0,0)).Q * ones(0, 2) == zeros(0,2)
-    @test_throws DimensionMismatch hessenberg(zeros(0,0)).Q * ones(1, 2)
+    for A in (zeros(0,0), Symmetric(zeros(0,0)))
+        Q = hessenberg(A).Q
+        @test Matrix(Q) == zeros(0, 0)
+        @test ones(2, 0) * Q == zeros(2,0)
+        @test_throws DimensionMismatch ones(2, 1) * Q
+        @test Q * ones(0, 2) == zeros(0,2)
+        @test_throws DimensionMismatch Q * ones(1, 2)
+    end
 end
 
 @testset "fillband" begin
@@ -318,6 +326,179 @@ end
     @test U == U2
     LinearAlgebra.fillband!(U, -10, 10, 10)
     @test U == U2
+end
+
+@testset "eigensolvers" begin
+    for T in (Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64)
+        H = UpperHessenberg(randn(T, 5,5))
+        λ = eigvals(H)
+        F = eigen(H)
+        @test λ ≈ eigvals(Matrix(H)) ≈ F.values
+        @test H * F.vectors ≈ F.vectors * Diagonal(λ)
+        @test Diagonal(F.vectors' * F.vectors) ≈ I
+    end
+
+    # be sure to test real-H cases with both purely real and complex eigvals
+    for H in (UpperHessenberg([-1.1 -0.3 -0.0 -0.6 0.5; -0.6 -1.8 -0.3 1.5 1.1; 0.0 1.8 -0.6 1.2 0.9; 0.0 0.0 -0.1 -0.5 -0.2; 0.0 0.0 0.0 -0.5 -1.7]),
+              UpperHessenberg([-0.6 1.0 0.4 0.4 0.3; 1.2 -0.2 -1.5 0.7 0.0; 0.0 -1.3 -1.0 0.5 0.2; 0.0 0.0 0.5 -0.6 0.0; 0.0 0.0 0.0 0.7 -1.5]))
+        λ = eigvals(H)
+        F = eigen(H)
+        @test λ ≈ eigvals(Matrix(H)) ≈ F.values
+        @test H * F.vectors ≈ F.vectors * Diagonal(λ)
+        @test Diagonal(F.vectors' * F.vectors) ≈ I
+    end
+end
+
+@testset "singular value decomposition" begin
+    @testset for T in (Float16, Float64, ComplexF64)
+        # the entries of A below the subdiagonal are not part of H
+        A = T[1 2 3 4; 5 6 7 8; 9 10 11 12; 13 14 15 17]
+        H = UpperHessenberg(A)
+        M = Matrix(H)
+        @test svdvals(H) ≈ svdvals(M)
+        F = svd(H)
+        @test F.S ≈ svdvals(M)
+        # Float16 is computed in Float32, and the result converted back
+        @test eltype(svdvals(H)) == eltype(F.S) == real(T) && eltype(F.U) == eltype(F.Vt) == T
+        @test F.U * Diagonal(F.S) * F.Vt ≈ M
+        @test size(svd(H; full=true).U) == (4, 4)
+        @test cond(H) ≈ cond(M)
+        @test opnorm(H, 2) ≈ opnorm(M, 2)
+        @test H.data == A
+    end
+end
+
+@testset "generic multiplication with HessenbergQ and its adjoint" begin
+    hessenbergQs(A) = (hessenberg(A).Q, hessenberg(Hermitian(A'A + tril(A, -1), :U)).Q, hessenberg(Hermitian(A'A + triu(A, 1), :L)).Q)
+
+    @testset "matches LAPACK: $elty, n=$n" for
+            elty in (Float32, Float64, ComplexF32, ComplexF64), n in (1, 2, 3, 5, 9)
+        A = elty <: Complex ? complex.(randn(n, n), randn(n, n)) : randn(n, n)
+        A = convert(Matrix{elty}, A)
+        for Q in hessenbergQs(A)
+            for p in (1, 3)
+                B = elty <: Complex ? complex.(randn(n, p), randn(n, p)) : randn(n, p)
+                B = convert(Matrix{elty}, B)
+                @test _lqmul!(Q, copy(B), Val(false)) ≈ lmul!(Q, copy(B))
+                @test _lqmul!(Q, copy(B), Val(true)) ≈ lmul!(Q', copy(B))
+                C = elty <: Complex ? complex.(randn(p, n), randn(p, n)) : randn(p, n)
+                C = convert(Matrix{elty}, C)
+                @test _rqmul!(copy(C), Q, Val(false)) ≈ rmul!(copy(C), Q)
+                @test _rqmul!(copy(C), Q, Val(true)) ≈ rmul!(copy(C), Q')
+            end
+            b = elty <: Complex ? complex.(randn(n), randn(n)) : randn(n)
+            b = convert(Vector{elty}, b)
+            @test _lqmul!(Q, copy(b), Val(false)) ≈ lmul!(Q, copy(b))
+            @test _lqmul!(Q, copy(b), Val(true)) ≈ lmul!(Q', copy(b))
+        end
+    end
+
+    # `Q` comes from LAPACK, the operand is `BigFloat`, so the generic methods run; `Qsq` is
+    # only `Float64`-accurate, hence the tolerance
+    @testset "non-BLAS operands: n=$n" for n in (1, 2, 5, 8)
+        for Q in hessenbergQs(randn(n, n))
+            Qsq = Matrix(Q)
+            for B in (big.(randn(n, 3)), big.(randn(n)))
+                @test lmul!(Q, copy(B)) ≈ Qsq * B rtol=1e-12
+                @test lmul!(Q', copy(B)) ≈ Qsq' * B rtol=1e-12
+                @test Q * B ≈ Qsq * B rtol=1e-12
+                @test Q' * B ≈ Qsq' * B rtol=1e-12
+            end
+            C = big.(randn(3, n))
+            @test rmul!(copy(C), Q) ≈ C * Qsq rtol=1e-12
+            @test rmul!(copy(C), Q') ≈ C * Qsq' rtol=1e-12
+            @test C * Q ≈ C * Qsq rtol=1e-12
+            @test C * Q' ≈ C * Qsq' rtol=1e-12
+        end
+    end
+
+    # the promoted reflectors are only Float64-accurate, so orthogonality holds to that
+    @testset "round trip and consistency of the two sides: n=$n" for n in (2, 5, 8)
+        for Q in hessenbergQs(randn(n, n))
+            Qb = convert(LinearAlgebra.AbstractQ{BigFloat}, Q)
+            Id = Matrix{BigFloat}(I, n, n)
+            @test lmul!(Qb', lmul!(Qb, copy(Id))) ≈ Id rtol=1e-12
+            @test rmul!(rmul!(copy(Id), Qb), Qb') ≈ Id rtol=1e-12
+            A = big.(randn(3, n))
+            @test rmul!(copy(A), Qb) ≈ collect(lmul!(Qb', collect(A'))')
+            @test rmul!(copy(A), Qb') ≈ collect(lmul!(Qb, collect(A'))')
+        end
+    end
+
+    # `uplo` only means something for the symmetric factorization; for the general one the
+    # layout is fixed and `ormhr!` ignores it, so the generic methods must too (#1782)
+    @testset "uplo is ignored for the general factorization: n=$n" for n in (1, 2, 5, 8)
+        F = hessenberg(randn(n, n))
+        QL = F.Q
+        QU = LinearAlgebra.HessenbergQ{Float64,Matrix{Float64},Vector{Float64},false}('U', F.factors, F.τ)
+        @test Matrix(QU) == Matrix(QL)
+        for Q in (QL, QU)
+            Qb = convert(LinearAlgebra.AbstractQ{BigFloat}, Q)
+            @test Matrix(Qb) ≈ Matrix(QL) rtol=1e-12
+            B = big.(randn(n, 3)); C = big.(randn(3, n))
+            @test lmul!(Qb, copy(B)) ≈ Matrix(QL) * B rtol=1e-12
+            @test lmul!(Qb', copy(B)) ≈ Matrix(QL)' * B rtol=1e-12
+            @test rmul!(copy(C), Qb) ≈ C * Matrix(QL) rtol=1e-12
+            @test rmul!(copy(C), Qb') ≈ C * Matrix(QL)' rtol=1e-12
+        end
+    end
+
+    @testset "dimension mismatch" begin
+        for Q in hessenbergQs(randn(6, 6))
+            @test_throws DimensionMismatch lmul!(Q, big.(randn(5, 2)))
+            @test_throws DimensionMismatch lmul!(Q', big.(randn(5, 2)))
+            @test_throws DimensionMismatch rmul!(big.(randn(2, 5)), Q)
+            @test_throws DimensionMismatch rmul!(big.(randn(2, 5)), Q')
+        end
+    end
+end
+
+@static if COMPREHENSIVE
+@testset "3-arg dot: zeros in y are not strong zeros (#1836)" begin
+    n = 4
+    for i in 1:n, j in max(1, i-1):n
+        A = ones(n, n); A[i, j] = Inf
+        H = UpperHessenberg(A)
+        y = ones(n); y[j] = 0
+        @test isnan(dot(ones(n), H, y))
+    end
+end
+end # COMPREHENSIVE
+
+@testset "Hessenberg corner cases" begin
+    @test dot(Float64[], UpperHessenberg(zeros(0, 0)), Float64[]) === 0.0
+    A = [4.0 1 2; 1 3 0; 2 1 5]
+    F = hessenberg(A) + 2I
+    @test F.μ == 2
+    @test Matrix(F) ≈ A + 2I
+    @test occursin("\nwith shift μI for μ = 2\nQ factor:", sprint(show, "text/plain", F))
+    @test !occursin("with shift", sprint(show, "text/plain", hessenberg(A)))
+    # scaling that would change the eltype of F.H
+    @test_throws MethodError hessenberg(A) * (1 + 2im)
+    @test_throws MethodError (1 + 2im) * hessenberg(A)
+    # empty Hessenberg
+    E = zeros(0, 0)
+    F = hessenberg(E)
+    U = UpperHessenberg(E)
+    for A in (F, U)
+        @test inv(A) == E
+        @test A \ ones(0) == ones(0)
+        @test A \ ones(0,2) == ones(0,2)
+        @test_throws DimensionMismatch A \ ones(1)
+        @test_throws DimensionMismatch A \ ones(1,0)
+        @test ones(2,0) / A == ones(2,0)
+        @test_throws DimensionMismatch ones(2,1) / A
+        @test_throws DimensionMismatch ones(0,1) / A
+    end
+end
+
+@testset "det of small integer matrices (#1895)" begin
+    H = UpperHessenberg(Int8[100 100 100; 50 50 25; 1 2 3])
+    @test det(H) ≈ det(Matrix(H))
+    @test_throws OverflowError det(Rational.(H))
+    BH = BigInt.(H)
+    @test isa(det(BH), BigInt)
+    @test det(BH) == det(Matrix(BH))
 end
 
 end # module TestHessenberg

@@ -22,10 +22,13 @@ aimg  = randn(n,n)/2
     a = eltya == Int ? rand(1:7, n, n) : convert(Matrix{eltya}, eltya <: Complex ? complex.(areal, aimg) : areal)
     asym = a' + a                 # symmetric indefinite
     apd  = a' * a                 # symmetric positive-definite
-    for (a, asym, apd) in ((a, asym, apd),
-                           (view(a, 1:n, 1:n),
-                            view(asym, 1:n, 1:n),
-                            view(apd, 1:n, 1:n)))
+    # a parent of `Hermitian(asym)`, with entries of `a` where the wrapper ignores them
+    pherm = asym + tril(a, -1) + Diagonal(diag(a - a'))
+    for (a, asym, apd, pherm) in ((a, asym, apd, pherm),
+                                  (view(a, 1:n, 1:n),
+                                   view(asym, 1:n, 1:n),
+                                   view(apd, 1:n, 1:n),
+                                   view(pherm, 1:n, 1:n)))
         ε = εa = eps(abs(float(one(eltya))))
 
         d,v = eigen(a)
@@ -34,20 +37,22 @@ aimg  = randn(n,n)/2
         @test sort(real(f.values)) ≈ sort(real(d))
         @test sort(imag(f.values)) ≈ sort(imag(d))
         @test istriu(f.Schur) || eltype(a)<:Real
-        @test convert(Array, f) ≈ a
+        @test Array(f) ≈ a
         @test_throws FieldError f.A
 
-        sch, vecs, vals = schur(UpperTriangular(triu(a)))
+        sch, vecs, vals = schur(UpperTriangular(a))
         @test vecs*sch*vecs' ≈ triu(a)
-        sch, vecs, vals = schur(UnitUpperTriangular(triu(a)))
-        @test vecs*sch*vecs' ≈ UnitUpperTriangular(triu(a))
-        sch, vecs, vals = schur(LowerTriangular(tril(a)))
+        sch, vecs, vals = schur(UnitUpperTriangular(a))
+        @test vecs*sch*vecs' ≈ triu(a, 1) + I
+        sch, vecs, vals = schur(LowerTriangular(a))
         @test vecs*sch*vecs' ≈ tril(a)
-        sch, vecs, vals = schur(UnitLowerTriangular(tril(a)))
-        @test vecs*sch*vecs' ≈ UnitLowerTriangular(tril(a))
-        sch, vecs, vals = schur(Hermitian(asym))
+        @test vals ≈ diag(sch)  # eigenvalues should match diag of Schur factor
+        sch, vecs, vals = schur(UnitLowerTriangular(a))
+        @test vecs*sch*vecs' ≈ tril(a, -1) + I
+        @test vals ≈ diag(sch)  # eigenvalues should match diag of Schur factor
+        sch, vecs, vals = schur(Hermitian(pherm))
         @test vecs*sch*vecs' ≈ asym
-        sch, vecs, vals = schur(Symmetric(a + transpose(a)))
+        sch, vecs, vals = schur(Symmetric(a + transpose(a) + tril(a, -1)))
         @test vecs*sch*vecs' ≈ a + transpose(a)
         sch, vecs, vals = schur(Tridiagonal(a + transpose(a)))
         @test vecs*sch*vecs' ≈ Tridiagonal(a + transpose(a))
@@ -209,7 +214,7 @@ end
     B = Array(A)
     fact1 = schur(A)
     fact2 = schur(B)
-    @test fact1.values ≈ fact2.values
+    @test sort(fact1.values, by=reim) ≈ sort(fact2.values, by=reim)
     @test fact1.Z * fact1.T * fact1.Z' ≈ B
 
     A = UpperHessenberg(rand(Int32, 50, 50))
@@ -218,6 +223,22 @@ end
     fact2 = schur(B)
     @test fact1.values ≈ fact2.values
     @test fact1.Z * fact1.T * fact1.Z' ≈ B
+end
+
+@testset "Infs and NaNs" begin
+    @testset for elty in (Float64, ComplexF64)
+        # LAPACK's Schur routine may take very long to fail for NaNs
+        A = elty[1 2 0; NaN 2 2; 0 1 3]
+        @test_throws ArgumentError schur(A)
+        # through the Schur decomposition
+        @test_throws ArgumentError sqrt(A)
+        @test_throws ArgumentError log(A)
+        # but returns NaNs for an Inf
+        A = elty[1 2 0; Inf 2 2; 0 1 3]
+        @test all(isnan, schur(A).values)
+        @test all(isnan, sqrt(A))
+        @test all(isnan, log(A))
+    end
 end
 
 end # module TestSchur

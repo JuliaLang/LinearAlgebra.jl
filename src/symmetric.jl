@@ -221,7 +221,9 @@ for (S, H) in ((:Symmetric, :Hermitian), (:Hermitian, :Symmetric))
         end
     end
 end
-
+# zero should forward to the parent array type
+zero(A::Union{Symmetric{T,<:StridedMatrix},Hermitian{T,<:StridedMatrix}}) where {T<:Number} = fill!(similar(A, typeof(zero(T))), zero(T))
+zero(A::Union{Symmetric,Hermitian}) = wrappertype(A)(zero(parent(A)), _sym_uplo(A.uplo))
 convert(::Type{T}, m::Union{Symmetric,Hermitian}) where {T<:Symmetric} = m isa T ? m : T(m)::T
 convert(::Type{T}, m::Union{Symmetric,Hermitian}) where {T<:Hermitian} = m isa T ? m : T(m)::T
 
@@ -274,7 +276,7 @@ uplo(S::HermOrSym) = sym_uplo(S.uplo)
 
 size(A::HermOrSym) = size(A.data)
 axes(A::HermOrSym) = axes(A.data)
-@inline function Base.isassigned(A::HermOrSym, i::Int, j::Int)
+@inline function Base.isassigned(A::HermOrSym, i::Signed, j::Signed)
     @boundscheck checkbounds(Bool, A, i, j) || return false
     @inbounds if i == j || ((A.uplo == 'U') == (i < j))
         return isassigned(A.data, i, j)
@@ -283,7 +285,7 @@ axes(A::HermOrSym) = axes(A.data)
     end
 end
 
-@inline function getindex(A::Symmetric, i::Int, j::Int)
+@inline function getindex(A::Symmetric, i::Signed, j::Signed)
     @boundscheck checkbounds(A, i, j)
     @inbounds if i == j
         return symmetric(A.data[i, j], _sym_uplo(A.uplo))::symmetric_type(eltype(A.data))
@@ -293,7 +295,7 @@ end
         return transpose(A.data[j, i])
     end
 end
-@inline function getindex(A::Hermitian, i::Int, j::Int)
+@inline function getindex(A::Hermitian, i::Signed, j::Signed)
     @boundscheck checkbounds(A, i, j)
     @inbounds if i == j
         return hermitian(A.data[i, j], _sym_uplo(A.uplo))::hermitian_type(eltype(A.data))
@@ -307,7 +309,7 @@ end
 Base._reverse(A::Symmetric, dims::Integer) = reverse!(Matrix(A); dims)
 Base._reverse(A::Symmetric, ::Colon) = Symmetric(reverse(A.data), A.uplo == 'U' ? :L : :U)
 
-@propagate_inbounds function setindex!(A::Symmetric, v, i::Integer, j::Integer)
+@propagate_inbounds function setindex!(A::Symmetric, v, i::Signed, j::Signed)
     i == j || throw(ArgumentError("Cannot set a non-diagonal index in a symmetric matrix"))
     issymmetric(v) || throw(ArgumentError("cannot set a diagonal element of a symmetric matrix to an asymmetric value"))
     setindex!(A.data, v, i, j)
@@ -317,7 +319,7 @@ end
 Base._reverse(A::Hermitian, dims) = reverse!(Matrix(A); dims)
 Base._reverse(A::Hermitian, ::Colon) = Hermitian(reverse(A.data), A.uplo == 'U' ? :L : :U)
 
-@propagate_inbounds function setindex!(A::Hermitian, v, i::Integer, j::Integer)
+@propagate_inbounds function setindex!(A::Hermitian, v, i::Signed, j::Signed)
     if i != j
         throw(ArgumentError("Cannot set a non-diagonal index in a Hermitian matrix"))
     elseif !ishermitian(v)
@@ -329,6 +331,8 @@ Base._reverse(A::Hermitian, ::Colon) = Hermitian(reverse(A.data), A.uplo == 'U' 
 end
 
 Base.dataids(A::HermOrSym) = Base.dataids(parent(A))
+aliasparts(A::HermOrSym) = aliasparts(parent(A))
+_isstructured(::HermOrSym) = true
 Base.unaliascopy(A::Hermitian) = Hermitian(Base.unaliascopy(parent(A)), _sym_uplo(A.uplo))
 Base.unaliascopy(A::Symmetric) = Symmetric(Base.unaliascopy(parent(A)), _sym_uplo(A.uplo))
 
@@ -422,14 +426,16 @@ end
     return dest
 end
 @inline function _symmetrize_diagonal!(B, A::Symmetric)
+    @boundscheck checkbounds(B, axes(A)...)
     for i = 1:size(A, 1)
-        B[i,i] = symmetric(A[i,i], _sym_uplo(A.uplo))::symmetric_type(eltype(A.data))
+        @inbounds B[i,i] = symmetric(A.data[i,i], _sym_uplo(A.uplo))::symmetric_type(eltype(A.data))
     end
     return B
 end
 @inline function _symmetrize_diagonal!(B, A::Hermitian)
+    @boundscheck checkbounds(B, axes(A)...)
     for i = 1:size(A, 1)
-        B[i,i] = hermitian(A[i,i], _sym_uplo(A.uplo))::hermitian_type(eltype(A.data))
+        @inbounds B[i,i] = hermitian(A.data[i,i], _sym_uplo(A.uplo))::hermitian_type(eltype(A.data))
     end
     return B
 end
@@ -518,53 +524,9 @@ Base.conj(A::Hermitian) = Hermitian(parentof_applytri(conj, A), _sym_uplo(A.uplo
 Base.conj!(A::HermOrSym) = typeof(A)(parentof_applytri(conj!, A), A.uplo)
 
 # tril/triu
-function tril(A::Hermitian, k::Integer=0)
-    if A.uplo == 'U' && k <= 0
-        return tril!(copy(A.data'),k)
-    elseif A.uplo == 'U' && k > 0
-        return tril!(copy(A.data'),-1) + tril!(triu(A.data),k)
-    elseif A.uplo == 'L' && k <= 0
-        return tril(A.data,k)
-    else
-        return tril(A.data,-1) + tril!(triu!(copy(A.data')),k)
-    end
-end
+tril(A::HermOrSym, k::Integer=0) = tril!(copy_similar(A, eltype(A)), k)
 
-function tril(A::Symmetric, k::Integer=0)
-    if A.uplo == 'U' && k <= 0
-        return tril!(copy(transpose(A.data)),k)
-    elseif A.uplo == 'U' && k > 0
-        return tril!(copy(transpose(A.data)),-1) + tril!(triu(A.data),k)
-    elseif A.uplo == 'L' && k <= 0
-        return tril(A.data,k)
-    else
-        return tril(A.data,-1) + tril!(triu!(copy(transpose(A.data))),k)
-    end
-end
-
-function triu(A::Hermitian, k::Integer=0)
-    if A.uplo == 'U' && k >= 0
-        return triu(A.data,k)
-    elseif A.uplo == 'U' && k < 0
-        return triu(A.data,1) + triu!(tril!(copy(A.data')),k)
-    elseif A.uplo == 'L' && k >= 0
-        return triu!(copy(A.data'),k)
-    else
-        return triu!(copy(A.data'),1) + triu!(tril(A.data),k)
-    end
-end
-
-function triu(A::Symmetric, k::Integer=0)
-    if A.uplo == 'U' && k >= 0
-        return triu(A.data,k)
-    elseif A.uplo == 'U' && k < 0
-        return triu(A.data,1) + triu!(tril!(copy(transpose(A.data))),k)
-    elseif A.uplo == 'L' && k >= 0
-        return triu!(copy(transpose(A.data)),k)
-    else
-        return triu!(copy(transpose(A.data)),1) + triu!(tril(A.data),k)
-    end
-end
+triu(A::HermOrSym, k::Integer=0) = triu!(copy_similar(A, eltype(A)), k)
 
 for (T, trans, real) in [(:Symmetric, :transpose, :identity), (:(Hermitian{<:Union{Real,Complex}}), :adjoint, :real)]
     @eval begin
@@ -573,12 +535,13 @@ for (T, trans, real) in [(:Symmetric, :transpose, :identity), (:(Hermitian{<:Uni
             if n != size(B, 2)
                 throw(DimensionMismatch(lazy"A has dimensions $(size(A)) but B has dimensions $(size(B))"))
             end
-
+            iszero(n) && return $real(zero(dot(zero(eltype(A)), zero(eltype(B)))))
             dotprod = $real(zero(dot(first(A), first(B))))
+            Tout = typeof(dotprod)
             @inbounds if A.uplo == 'U' && B.uplo == 'U'
                 for j in 1:n
                     for i in 1:(j - 1)
-                        dotprod += 2 * $real(dot(A.data[i, j], B.data[i, j]))
+                        dotprod += Tout(2) * $real(dot(A.data[i, j], B.data[i, j]))
                     end
                     dotprod += $real(dot(A[j, j], B[j, j]))
                 end
@@ -586,13 +549,13 @@ for (T, trans, real) in [(:Symmetric, :transpose, :identity), (:(Hermitian{<:Uni
                 for j in 1:n
                     dotprod += $real(dot(A[j, j], B[j, j]))
                     for i in (j + 1):n
-                        dotprod += 2 * $real(dot(A.data[i, j], B.data[i, j]))
+                        dotprod += Tout(2) * $real(dot(A.data[i, j], B.data[i, j]))
                     end
                 end
             elseif A.uplo == 'U' && B.uplo == 'L'
                 for j in 1:n
                     for i in 1:(j - 1)
-                        dotprod += 2 * $real(dot(A.data[i, j], $trans(B.data[j, i])))
+                        dotprod += Tout(2) * $real(dot(A.data[i, j], $trans(B.data[j, i])))
                     end
                     dotprod += $real(dot(A[j, j], B[j, j]))
                 end
@@ -600,7 +563,7 @@ for (T, trans, real) in [(:Symmetric, :transpose, :identity), (:(Hermitian{<:Uni
                 for j in 1:n
                     dotprod += $real(dot(A[j, j], B[j, j]))
                     for i in (j + 1):n
-                        dotprod += 2 * $real(dot(A.data[i, j], $trans(B.data[j, i])))
+                        dotprod += Tout(2) * $real(dot(A.data[i, j], $trans(B.data[j, i])))
                     end
                 end
             end
@@ -809,17 +772,18 @@ end
 
 factorize(A::HermOrSym) = _factorize(A)
 function _factorize(A::HermOrSym{T}; check::Bool=true) where T
+    A2 = convert(AbstractMatrix{float(T)}, A)
     TT = typeof(sqrt(oneunit(T)))
-    if isdiag(A)
-        return Diagonal(A)
+    if isdiag(A2)
+        return Diagonal(A2)
     elseif TT <: BlasFloat
-        return bunchkaufman(A; check=check)
+        return bunchkaufman(A2; check=check)
     else # fallback
-        return lu(A; check=check)
+        return lu(A2; check=check)
     end
 end
 
-logabsdet(A::RealHermSymComplexHerm) = ((l, s) = logabsdet(_factorize(A; check=false)); return real(l), s)
+logabsdet(A::RealHermSymComplexHerm) = real.(logabsdet(_factorize(A; check=false)))
 logabsdet(A::Symmetric{<:Real}) = logabsdet(_factorize(A; check=false))
 logabsdet(A::Symmetric) = logabsdet(_factorize(A; check=false))
 logdet(A::RealHermSymComplexHerm) = real(logdet(_factorize(A; check=false)))
@@ -856,18 +820,7 @@ inv(A::Symmetric{<:Any,<:StridedMatrix}) = Symmetric(_inv(A), _sym_uplo(A.uplo))
 
 function svd(A::RealHermSymComplexHerm; full::Bool=false)
     vals, vecs = eigen(A)
-    I = sortperm(vals; by=abs, rev=true)
-    permute!(vals, I)
-    Base.permutecols!!(vecs, I)         # left-singular vectors
-    V = copy(vecs)                      # right-singular vectors
-    # shifting -1 from singular values to right-singular vectors
-    @inbounds for i = 1:length(vals)
-        if vals[i] < 0
-            vals[i] = -vals[i]
-            for j = 1:size(V,1); V[j,i] = -V[j,i]; end
-        end
-    end
-    return SVD(vecs, vals, V')
+    return _svd_from_eigen!(vals, vecs)
 end
 function svd(A::RealHermSymComplexHerm{Float16}; full::Bool = false)
     T = eltype(A)
@@ -889,6 +842,10 @@ function _psd_spectral_product(v, U)
     return Uv * Uv' # often faster than generic matmul by calling BLAS.herk
 end
 
+# a product V * D * V' is Hermitian only up to rounding; make its parent exactly Hermitian, which
+# dense matrix functions copy
+_spectralwrap!(retmat, A) = wrappertype(A)(_hermitianpart!(retmat))
+
 # Matrix functions
 ^(A::SymSymTri{<:Complex}, p::Integer) = sympow(A, p)
 ^(A::SelfAdjoint, p::Integer) = sympow(A, p)
@@ -902,7 +859,9 @@ function sympow(A, p::Integer)
 end
 function ^(A::SelfAdjoint, p::Real)
     isinteger(p) && return integerpow(A, p)
-    F = eigen(A)
+    T = promote_op(^, eltype(A), typeof(p))
+    A2 = convert(AbstractMatrix{T}, A)
+    F = eigen(A2)
     if all(λ -> λ ≥ 0, F.values)
         rootpower = map(λ -> λ^(p / 2), F.values)
         retmat = _psd_spectral_product(rootpower, F.vectors)
@@ -917,12 +876,12 @@ function ^(A::SymSymTri{<:Complex}, p::Real)
     return Symmetric(schurpow(A, p))
 end
 
-for func in (:cos, :sin, :tan, :cosh, :sinh, :tanh, :atan, :asinh, :cbrt)
+for func in (:cos, :sin, :tan, :cosh, :sinh, :tanh, :atan, :asinh, :cbrt, :abs)
     @eval begin
         function ($func)(A::SelfAdjoint)
             F = eigen(A)
             retmat = (F.vectors * Diagonal(($func).(F.values))) * F.vectors'
-            return wrappertype(A)(retmat)
+            return _spectralwrap!(retmat, A)
         end
     end
 end
@@ -946,7 +905,7 @@ for func in (:acos, :asin, :atanh)
             F = eigen(A)
             if all(λ -> -1 ≤ λ ≤ 1, F.values)
                 retmat = (F.vectors * Diagonal(($func).(F.values))) * F.vectors'
-                return wrappertype(A)(retmat)
+                return _spectralwrap!(retmat, A)
             else
                 retmat = (F.vectors * Diagonal(($func).(complex.(F.values)))) * F.vectors'
                 return nonhermitianwrappertype(A)(retmat)
@@ -959,7 +918,7 @@ function acosh(A::SelfAdjoint)
     F = eigen(A)
     if all(λ -> λ ≥ 1, F.values)
         retmat = (F.vectors * Diagonal(acosh.(F.values))) * F.vectors'
-        return wrappertype(A)(retmat)
+        return _spectralwrap!(retmat, A)
     else
         retmat = (F.vectors * Diagonal(acosh.(complex.(F.values)))) * F.vectors'
         return nonhermitianwrappertype(A)(retmat)
@@ -974,14 +933,14 @@ function sincos(A::SelfAdjoint)
     for i in eachindex(S.diag, C.diag, F.values)
         S.diag[i], C.diag[i] = sincos(F.values[i])
     end
-    return wrappertype(A)((F.vectors * S) * F.vectors'), wrappertype(A)((F.vectors * C) * F.vectors')
+    return _spectralwrap!((F.vectors * S) * F.vectors', A), _spectralwrap!((F.vectors * C) * F.vectors', A)
 end
 
 function log(A::SelfAdjoint)
     F = eigen(A)
     if all(λ -> λ ≥ 0, F.values)
         retmat = (F.vectors * Diagonal(log.(F.values))) * F.vectors'
-        return wrappertype(A)(retmat)
+        return _spectralwrap!(retmat, A)
     else
         retmat = (F.vectors * Diagonal(log.(complex.(F.values)))) * F.vectors'
         return nonhermitianwrappertype(A)(retmat)
@@ -989,7 +948,9 @@ function log(A::SelfAdjoint)
 end
 
 # sqrt has rtol kwarg to handle matrices that are semidefinite up to roundoff errors
-function sqrt(A::SelfAdjoint; rtol = eps(real(float(eltype(A)))) * size(A, 1))
+# note a `check` keyword argument is accepted for consistency with the generic `sqrt` function,
+# but it is not used here, as a self-adjoint matrix is diagonalizable and hence always has a sqrt.
+function sqrt(A::SelfAdjoint; check::Bool=true, rtol = eps(real(float(eltype(A)))) * size(A, 1))
     F = eigen(A)
     λ₀ = -maximum(abs, F.values) * rtol # treat λ ≥ λ₀ as "zero" eigenvalues up to roundoff
     if all(λ -> λ ≥ λ₀, F.values)

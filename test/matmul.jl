@@ -13,6 +13,8 @@ const TESTHELPERS = joinpath(TESTDIR, "testhelpers", "testhelpers.jl")
 isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 
 using Main.LinearAlgebraTestHelpers.SizedArrays
+using Main.LinearAlgebraTestHelpers.OffsetArrays
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 ## Test Julia fallbacks to BLAS routines
 
@@ -52,14 +54,31 @@ mul_wrappers = [
         @test LinearAlgebra.WrapperChar('c') == 'c'
         @test LinearAlgebra.WrapperChar('C') == 'C'
         @testset "constant propagation in uppercase/lowercase" begin
-            v = @inferred (() -> Val(uppercase(LinearAlgebra.WrapperChar('C'))))()
+            v = @inferred (() -> Val(LinearAlgebra._uppercase(LinearAlgebra.WrapperChar('C'))))()
             @test v isa Val{'C'}
-            v = @inferred (() -> Val(uppercase(LinearAlgebra.WrapperChar('s'))))()
+            v = @inferred (() -> Val(LinearAlgebra._uppercase(LinearAlgebra.WrapperChar('s'))))()
             @test v isa Val{'S'}
-            v = @inferred (() -> Val(lowercase(LinearAlgebra.WrapperChar('C'))))()
+            v = @inferred (() -> Val(LinearAlgebra._lowercase(LinearAlgebra.WrapperChar('C'))))()
             @test v isa Val{'c'}
-            v = @inferred (() -> Val(lowercase(LinearAlgebra.WrapperChar('s'))))()
+            v = @inferred (() -> Val(LinearAlgebra._lowercase(LinearAlgebra.WrapperChar('s'))))()
             @test v isa Val{'s'}
+        end
+        @testset "AbstractChar interface" begin
+            # `codepoint` and construction from a codepoint are required by the
+            # `AbstractChar` interface, functions like `uppercase` fail otherwise
+            WC = LinearAlgebra.WrapperChar
+            @test codepoint(WC('S', true)) == codepoint('S')
+            @test codepoint(WC('S', false)) == codepoint('s')
+            @test WC(UInt32('C')) == 'C'
+            for c in ('S', 'H'), isuppertri in (true, false)
+                w = WC(c, isuppertri)
+                @test isascii(w)
+                @test uppercase(w) == c
+                @test lowercase(w) == lowercase(c)
+                @test isuppercase(w) == isuppertri
+            end
+            @test uppercase(LinearAlgebra.wrapper_char(Symmetric(rand(2, 2), :L))) == 'S'
+            @test uppercase(LinearAlgebra.wrapper_char(Hermitian(rand(ComplexF64, 2, 2), :L))) == 'H'
         end
     end
 end
@@ -80,6 +99,44 @@ end
     @test Matrix{ComplexF64}(undef, 5, 0) |> t -> t't == zeros(0, 0)
     @test Matrix{ComplexF64}(undef, 5, 0) |> t -> t * t' == zeros(5, 5)
 end
+
+@testset "1x1 matmul" begin
+    AA = fill(3, 1, 1)
+    BB = fill(5, 1, 1)
+    AAi = AA .+ 2im
+    BBi = BB .- 1im
+    for A in (copy(AA), view(AA, 1:1, 1:1)), B in (copy(BB), view(BB, 1:1, 1:1))
+        @test A * B == fill(15, 1, 1)
+        @test transpose(A) * B == fill(15, 1, 1)
+        @test mul!(fill(1, 1, 1), A, B, 2, 3) == fill(33, 1, 1)
+        # length-1 vectors are treated as 1x1 matrices
+        @test vec(A) * B == fill(15, 1, 1)
+        @test mul!(fill(1, 1, 1), vec(A), transpose(B), 2, 3) == fill(33, 1, 1)
+    end
+    for A in (AAi, ComplexF64.(AAi)), B in (BBi, ComplexF64.(BBi))
+        @test A * B == fill((3 + 2im) * (5 - 1im), 1, 1)
+        @test A' * B == fill((3 - 2im) * (5 - 1im), 1, 1)
+        @test mul!(fill(1 + 0im, 1, 1), A, B', true, true) == fill(1 + (3 + 2im) * (5 + 1im), 1, 1)
+    end
+    for T in (Float64, ComplexF64)
+        # `α == 0` must not propagate NaNs from the factors
+        @test mul!(ones(T, 1, 1), fill(T(NaN), 1, 1), ones(T, 1, 1), false, true) == ones(T, 1, 1)
+        @test mul!(ones(T, 1, 1), fill(T(NaN), 1, 1), ones(T, 1, 1), 0.0, 1.0) == ones(T, 1, 1)
+    end
+    # BLAS eltypes reach the 1x1 kernel with Symmetric/Hermitian wrappers through the symm/hemm path
+    for (A, B) in ((AA, BB), (float(AAi), float(BBi)),
+                   (@static COMPREHENSIVE ? ((AAi, BBi), (float(AA), float(BB))) : ())...),
+            wrapper_a in mul_wrappers, wrapper_b in mul_wrappers
+        @test wrapper_a(A) * wrapper_b(B) == Array(wrapper_a(A)) * Array(wrapper_b(B))
+        @test mul!(fill(one(eltype(A)), 1, 1), wrapper_a(A), wrapper_b(B), 2, 3) ==
+            2 * Array(wrapper_a(A)) * Array(wrapper_b(B)) .+ 3
+    end
+    @test_throws DimensionMismatch mul!(Matrix{Float64}(undef, 2, 2), AA, BB)
+    @test_throws "expected 1x1 matrices" LinearAlgebra.matmul1x1!(zeros(1, 1), 'N', 'N', zeros(1, 2), zeros(2, 1))
+    C = ones(1, 1)
+    @test_throws ArgumentError LinearAlgebra.matmul1x1!(C, 'N', 'N', C, ones(1, 1))
+end
+
 @testset "2x2 matmul" begin
     AA = [1 2; 3 4]
     BB = [5 6; 7 8]
@@ -98,8 +155,11 @@ end
         @test *(adjoint(Ai), adjoint(Bi)) == [-28.25-66im 9.75-58im; -26-89im 21-73im]
         @test_throws DimensionMismatch [1 2; 0 0; 0 0] * [1 2]
     end
-    for wrapper_a in mul_wrappers, wrapper_b in mul_wrappers
-        @test wrapper_a(AA) * wrapper_b(BB) == Array(wrapper_a(AA)) * Array(wrapper_b(BB))
+    # BLAS eltypes reach the small-matrix kernels with Symmetric/Hermitian wrappers through the symm/hemm path
+    for (A, B) in ((AA, BB), (float(AAi), float(BBi)),
+                   (@static COMPREHENSIVE ? ((AAi, BBi), (float(AA), float(BB))) : ())...),
+            wrapper_a in mul_wrappers, wrapper_b in mul_wrappers
+        @test wrapper_a(A) * wrapper_b(B) == Array(wrapper_a(A)) * Array(wrapper_b(B))
     end
     @test_throws DimensionMismatch mul!(Matrix{Float64}(undef, 3, 3), AA, BB)
 end
@@ -121,8 +181,11 @@ end
         @test *(adjoint(Ai), adjoint(Bi)) == [1+2im 20.75+9im -44.75+42im; 19.5+17.5im -54-36.5im 51-14.5im; 13+7.5im 11.25+31.5im -43.25-14.5im]
         @test_throws DimensionMismatch [1 2 3; 0 0 0; 0 0 0] * [1 2 3]
     end
-    for wrapper_a in mul_wrappers, wrapper_b in mul_wrappers
-        @test wrapper_a(AA) * wrapper_b(BB) == Array(wrapper_a(AA)) * Array(wrapper_b(BB))
+    # BLAS eltypes reach the small-matrix kernels with Symmetric/Hermitian wrappers through the symm/hemm path
+    for (A, B) in ((AA, BB), (float(AAi), float(BBi)),
+                   (@static COMPREHENSIVE ? ((AAi, BBi), (float(AA), float(BB))) : ())...),
+            wrapper_a in mul_wrappers, wrapper_b in mul_wrappers
+        @test wrapper_a(A) * wrapper_b(B) == Array(wrapper_a(A)) * Array(wrapper_b(B))
     end
     @test_throws DimensionMismatch mul!(Matrix{Float64}(undef, 4, 4), AA, BB)
 end
@@ -294,6 +357,45 @@ end
     @test C == AB
 end
 
+# `generic_matvecmul!` and `generic_matmatmul!` are `public`. Each method must
+# be exercised by a direct call somewhere in the test suite, so that any
+# accidental change to a signature is caught here. The correctness of these
+# functions should already be well covered by other tests.
+@testset "`generic_matvecmul!` is public" begin
+    A = [1.0 2.0 3.0; 4.0 5.0 6.0]
+    x = [7.0, 8.0, 9.0]
+    # BlasFloat strided, alpha/beta
+    @test LinearAlgebra.generic_matvecmul!(zeros(2), 'N', A, x, 1.0, 0.0) ≈ A * x
+    # Real matrix, complex vector
+    xc = ComplexF64[7+1im, 8+2im, 9+3im]
+    @test LinearAlgebra.generic_matvecmul!(zeros(ComplexF64, 2), 'N', A, xc, 1.0, 0.0) ≈ A * xc
+    # Complex matrix, real vector
+    Ac = ComplexF64[1+1im 2 3; 4 5 6+1im]
+    @test LinearAlgebra.generic_matvecmul!(zeros(ComplexF64, 2), 'N', Ac, x, 1.0, 0.0) ≈ Ac * x
+    # Generic AbstractVector with MulAddMul (legacy)
+    Aq = Rational{Int}[1 2; 3 4]
+    xq = Rational{Int}[5, 6]
+    @test LinearAlgebra.generic_matvecmul!(zeros(Rational{Int}, 2), 'N', Aq, xq, LinearAlgebra.MulAddMul(2, 0)) == 2 * Aq * xq
+    # Generic AbstractVector with alpha/beta
+    @test LinearAlgebra.generic_matvecmul!(zeros(Rational{Int}, 2), 'T', Aq, xq, 1, 0) == transpose(Aq) * xq
+end
+
+@testset "`generic_matmatmul!` is public" begin
+    A = [1.0 2.0; 3.0 4.0]
+    B = [5.0 6.0; 7.0 8.0]
+    # BlasFloat strided with MulAddMul
+    @test LinearAlgebra.generic_matmatmul!(zeros(2, 2), 'N', 'N', A, B, LinearAlgebra.MulAddMul(2, 0)) ≈ 2 * A * B
+    # Complex C and A, real B (mixed-eltype) with MulAddMul
+    Ac = ComplexF64[1+1im 2; 3 4-1im]
+    @test LinearAlgebra.generic_matmatmul!(zeros(ComplexF64, 2, 2), 'N', 'N', Ac, B, LinearAlgebra.MulAddMul(1, 0)) ≈ Ac * B
+    # Generic AbstractVecOrMat with MulAddMul
+    Aq = Rational{Int}[1 2; 3 4]
+    Bq = Rational{Int}[5 6; 7 8]
+    @test LinearAlgebra.generic_matmatmul!(zeros(Rational{Int}, 2, 2), 'N', 'N', Aq, Bq, LinearAlgebra.MulAddMul(1, 0)) == Aq * Bq
+    # AbstractVecOrMat with alpha/beta
+    @test LinearAlgebra.generic_matmatmul!(zeros(2, 2), 'N', 'T', A, B, 1.0, 0.0) ≈ A * transpose(B)
+end
+
 @testset "fallbacks & such for BlasFloats" begin
     AA = rand(Float64, 6, 6)
     BB = rand(Float64, 6, 6)
@@ -352,6 +454,29 @@ end
     end
 end
 
+@testset "allocations in Symmetric/Hermitian matmul without BLAS (issue #53951)" begin
+    for n in (0, 1, 2, 3, 6), T in (Float64, ComplexF64)
+        A = rand(T, n, n)
+        B = rand(T, n, n)
+        C = zeros(T, n, n)
+        for W in (Symmetric, Hermitian), uplo in (:U, :L), t in (adjoint, transpose, Symmetric, Hermitian)
+            WA = W(A, uplo)
+            Bt = t(B)
+            mul!(C, WA, Bt)
+            @test 0 == @allocations mul!(C, WA, Bt)
+            @test C ≈ Matrix(WA) * Matrix(Bt)
+            mul!(C, Bt, WA)
+            @test 0 == @allocations mul!(C, Bt, WA)
+            @test C ≈ Matrix(Bt) * Matrix(WA)
+            # zero α: C is only scaled by β
+            C .= 1
+            @test mul!(C, WA, Bt, false, 2) == fill(2, n, n)
+            @test mul!(C, Bt, WA, 0.0, 0.5) == ones(n, n)
+            @test 0 == @allocations mul!(C, WA, Bt, false, true)
+        end
+    end
+end
+
 @testset "mixed Blas-non-Blas matmul" begin
     AA = rand(-10:10, 6, 6)
     BB = ones(Float64, 6, 6)
@@ -401,8 +526,30 @@ end
     @test U * V ≈ Matrix(U) * Matrix(V)
 end
 
+@testset "Symmetric/Hermitian x matrix with non-contiguous or negatively strided arrays" for T in (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
+    # sizes 2 and 3 take the small-matrix path, larger sizes may dispatch to symm!/hemm!
+    @testset "n = $n" for n in (3, 5)
+        # views equal to M, with stride(·, 1) == 2 or with stride(·, 2) < 0, respectively
+        rowstep(M) = (P = zeros(T, 2size(M, 1), size(M, 2)); P[1:2:end, :] = M; view(P, 1:2:size(P, 1), :))
+        colrev(M) = (P = zeros(T, size(M)); P[:, end:-1:1] = M; view(P, :, size(P, 2):-1:1))
+        layouts = (copy, rowstep, colrev)
+        A, B, C = rand(T, n, n), rand(T, n, n), rand(T, n, n)
+        α, β = 2, 3
+        @testset for W in (Symmetric, Hermitian), fA in layouts, fB in layouts, fC in layouts
+            WA = Matrix(W(A))
+            for (X, Y, ref) in ((W(fA(A)), fB(B), WA * B), (fB(B), W(fA(A)), B * WA))
+                Cv = fC(C)
+                @test mul!(Cv, X, Y, α, β) ≈ α * ref + β * C
+                # nothing is written outside of the view
+                @test count(!iszero, parent(Cv)) == count(!iszero, Cv)
+                @test mul!(fC(C), X, Y) ≈ ref
+            end
+        end
+    end
+end
+
 @testset "dot product of subarrays of vectors (floats, negative stride, issue #37767)" begin
-    for T in (Float32, Float64, ComplexF32, ComplexF64)
+    for T in (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
         a = Vector{T}(3:2:7)
         b = Vector{T}(1:10)
         v = view(b, 7:-2:3)
@@ -415,7 +562,7 @@ end
 end
 
 @testset "dot product of stride-vector like input" begin
-    for T in (Float32, Float64, ComplexF32, ComplexF64)
+    for T in (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
         a = randn(T, 10)
         b = view(a, 1:10)
         c = reshape(b, 5, 2)
@@ -427,11 +574,11 @@ end
     end
 end
 
-@testset "Complex matrix x real MatOrVec etc (issue #29224)" for T in (Float32, Float64)
+@testset "Complex matrix x real MatOrVec etc (issue #29224)" for T in (Float64, (@static COMPREHENSIVE ? (Float32,) : ())...)
     A0 = randn(complex(T), 10, 10)
     B0 = randn(T, 10, 10)
     @testset "Combination Mat{$(complex(T))} Mat{$T}" for Bax1 in (1:5, 2:2:10), Bax2 in (1:5, 2:2:10)
-        B = view(A0, Bax1, Bax2)
+        B = view(B0, Bax1, Bax2)
         tB = transpose(B)
         Bd, tBd = copy(B), copy(tB)
         for Aax1 in (1:5, 2:2:10, (:)), Aax2 in (1:5, 2:2:10)
@@ -467,7 +614,7 @@ end
     _matmulres(M, v) = [mapreduce(*, +, row, v) for row in eachrow(M)]
     testmatmul(M, v) = @test M * v ≈ _matmulres(M, v)
 
-    @testset for T in (Float32, Float64), n = (4, 5)
+    @testset for T in (Float64, (@static COMPREHENSIVE ? (Float32,) : ())...), n = (4, 5)
         M1 = reshape(Vector{T}(1:n^2), n, n)
         M2 = reinterpret(reshape, T, [Tuple(T(i + j) for j in 1:n) for i in 1:n])
         v = convert(Vector{Complex{T}}, (1:n) .+ im .* (4 .+ (1:n)))
@@ -498,12 +645,53 @@ end
     end
 end
 
-@testset "matrix x vector with negative lda or 0 stride" for T in (Float32, Float64)
+@testset "mixed complex-real matmul with non-contiguous or negatively strided arrays" for T in (Float64, (@static COMPREHENSIVE ? (Float32,) : ())...)
+    n = 5
+    # views equal to M, with stride(·, 1) == 2 or with stride(·, 2) < 0, respectively
+    rowstep(M::AbstractMatrix) = (P = zeros(eltype(M), 2size(M, 1), size(M, 2)); P[1:2:end, :] = M; view(P, 1:2:size(P, 1), :))
+    colrev(M::AbstractMatrix) = (P = zeros(eltype(M), size(M)); P[:, end:-1:1] = M; view(P, :, size(P, 2):-1:1))
+    # views equal to v, with stride 2 or -1, respectively
+    step2(v::AbstractVector) = (P = zeros(eltype(v), 2length(v)); P[1:2:end] = v; view(P, 1:2:length(P)))
+    rev(v::AbstractVector) = (P = zeros(eltype(v), length(v)); P[end:-1:1] = v; view(P, length(P):-1:1))
+    A, B, C = rand(complex(T), n, n), rand(T, n, n), rand(complex(T), n, n)
+    x, xc, y = rand(T, n), rand(complex(T), n), rand(complex(T), n)
+    α, β = 2, 3
+    @testset for fA in (copy, rowstep, colrev), opA in (identity, transpose, adjoint)
+        # complex matrix x real matrix
+        for fB in (copy, rowstep, colrev), opB in (identity, transpose), fC in (copy, rowstep, colrev)
+            Cv = fC(C)
+            @test mul!(Cv, opA(fA(A)), opB(fB(B)), α, β) ≈ α * opA(A) * opB(B) + β * C
+            # nothing is written outside of the view
+            @test count(!iszero, parent(Cv)) == count(!iszero, Cv)
+        end
+        # complex matrix x real vector, and real matrix x complex vector
+        for fx in (copy, step2, rev), fy in (copy, step2, rev)
+            yv = fy(y)
+            @test mul!(yv, opA(fA(A)), fx(x), α, β) ≈ α * opA(A) * x + β * y
+            @test count(!iszero, parent(yv)) == count(!iszero, yv)
+            yv = fy(y)
+            @test mul!(yv, opA(fA(B)), fx(xc), α, β) ≈ α * opA(B) * xc + β * y
+            @test count(!iszero, parent(yv)) == count(!iszero, yv)
+        end
+    end
+end
+
+@testset "matrix x vector with negative lda or 0 stride" for T in (Float64, (@static COMPREHENSIVE ? (Float32,) : ())...)
     for TA in (T, complex(T)), TB in (T, complex(T))
         A = view(randn(TA, 10, 10), 1:10, 10:-1:1) # negative lda
         v = view([randn(TB)], 1 .+ 0(1:10)) # 0 stride
         Ad, vd = copy(A), copy(v)
         @test Ad * vd ≈ A * vd ≈ Ad * v ≈ A * v
+    end
+end
+
+@testset "Symmetric/Hermitian x vector with negative lda" for T in (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
+    A = view(randn(T, 5, 5), :, 5:-1:1) # negative lda, unsupported by symv!/hemv!
+    Ad = copy(A)
+    x, y = randn(T, 5), randn(T, 5)
+    for W in (Symmetric, Hermitian), uplo in (:U, :L)
+        @test W(A, uplo) * x ≈ W(Ad, uplo) * x
+        @test mul!(copy(y), W(A, uplo), x, 2, 3) ≈ 2 * W(Ad, uplo) * x + 3y
     end
 end
 
@@ -546,7 +734,7 @@ end
 end
 
 @testset "5-arg syrk! & herk!" begin
-    for T in (Float32, Float64, ComplexF32, ComplexF64), A in (randn(T, 5), randn(T, 5, 5))
+    for T in (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...), A in (randn(T, 5), randn(T, 5, 5))
         B = A' * A
         C = B isa Number ? [B;;] : Matrix(Hermitian(B))
         @test mul!(copy(C), A', A, true, 2) ≈ 3C
@@ -633,6 +821,13 @@ end
         @test_throws DimensionMismatch muladd([1], v3', ones(7, 3))
         @test muladd(u2, v3', fill(0)) == u2 * v3'
     end
+    @testset "Bool (#1872)" begin
+        B = Bool[1 1; 1 1]
+        b = Bool[1, 1]
+        @test muladd(B, B, B)::Matrix{Int} == B * B + B
+        @test muladd(B, b, b)::Vector{Int} == B * b + b
+        @test muladd(B', B, true)::Matrix{Int} == B' * B .+ true
+    end
     @testset "dot" begin # all use muladd(::Any, ::Any, ::Any)
         @test muladd(u2', u2, 0) isa Number
         @test muladd(v3', v3, im) == dot(v3, v3) + im
@@ -681,7 +876,7 @@ end
 # issue #6450
 @test dot(Any[1.0, 2.0], Any[3.5, 4.5]) === 12.5
 
-@testset "dot" for elty in (Float32, Float64, ComplexF32, ComplexF64)
+@testset "dot" for elty in (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
     x = convert(Vector{elty}, [1.0, 2.0, 3.0])
     y = convert(Vector{elty}, [3.5, 4.5, 5.5])
     @test_throws DimensionMismatch dot(x, 1:2, y, 1:3)
@@ -696,23 +891,24 @@ end
     @test dot(Z, Z) == convert(elty, 34.0)
 end
 
-dot1(x, y) = invoke(dot, Tuple{Any,Any}, x, y)
-dot2(x, y) = invoke(dot, Tuple{AbstractArray,AbstractArray}, x, y)
 @testset "generic dot" begin
+    dot1(x, y) = invoke(dot, Tuple{Any,Any}, x, y)
+    dot2(x, y) = invoke(dot, Tuple{AbstractArray,AbstractArray}, x, y)
     AA = [1+2im 3+4im; 5+6im 7+8im]
     BB = [2+7im 4+1im; 3+8im 6+5im]
     for A in (copy(AA), view(AA, 1:2, 1:2)), B in (copy(BB), view(BB, 1:2, 1:2))
         @test dot(A, B) == dot(vec(A), vec(B)) == dot1(A, B) == dot2(A, B) == dot(float.(A), float.(B))
-        @test dot(Int[], Int[]) == 0 == dot1(Int[], Int[]) == dot2(Int[], Int[])
-        @test_throws MethodError dot(Any[], Any[])
-        @test_throws MethodError dot1(Any[], Any[])
-        @test_throws MethodError dot2(Any[], Any[])
-        for n1 = 0:2, n2 = 0:2, d in (dot, dot1, dot2)
-            if n1 != n2
-                @test_throws DimensionMismatch d(1:n1, 1:n2)
-            else
-                @test d(1:n1, 1:n2) ≈ norm(1:n1)^2
-            end
+    end
+    @test dot(Int[], Int[]) == 0 == dot1(Int[], Int[]) == dot2(Int[], Int[])
+    @test dot(ComplexF64[], Float64[]) === dot(ComplexF64[;;], Float64[;;]) === zero(ComplexF64)
+    @test_throws MethodError dot(Any[], Any[])
+    @test_throws MethodError dot1(Any[], Any[])
+    @test_throws MethodError dot2(Any[], Any[])
+    for n1 = 0:2, n2 = 0:2, d in (dot, dot1, dot2)
+        if n1 != n2
+            @test_throws DimensionMismatch d(1:n1, 1:n2)
+        else
+            @test d(1:n1, 1:n2) ≈ norm(1:n1)^2
         end
     end
 end
@@ -752,7 +948,7 @@ end
     @test copy(A') == A'
 end
 
-@testset "gemv! and gemm_wrapper for $elty" for elty in [Float32, Float64, ComplexF64, ComplexF32]
+@testset "gemv! and gemm_wrapper for $elty" for elty in (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
     A10x10, x10, x11 = Array{elty}.(undef, ((10, 10), 10, 11))
     @test_throws DimensionMismatch LinearAlgebra.gemv!(x10, 'N', A10x10, x11)
     @test_throws DimensionMismatch LinearAlgebra.gemv!(x11, 'N', A10x10, x10)
@@ -765,9 +961,6 @@ end
     @test LinearAlgebra.gemm_wrapper('N', 'N', I10x10, I10x10) == I10x10
     @test_throws DimensionMismatch LinearAlgebra.gemm_wrapper!(I10x10, 'N', 'N', I10x11, I10x10)
     @test_throws DimensionMismatch LinearAlgebra.gemm_wrapper!(I10x10, 'N', 'N', I0x0, I0x0)
-
-    A = rand(elty, 3, 3)
-    @test LinearAlgebra.matmul3x3('T', 'N', A, Matrix{elty}(I, 3, 3)) == transpose(A)
 end
 
 @testset "#13593, #13488" begin
@@ -778,6 +971,249 @@ end
         @test_throws ArgumentError mul!(a, b, a)
         @test_throws ArgumentError mul!(a, a, a)
     end
+end
+
+@testset "output aliased with a wrapped or viewed input (#1073, #925)" begin
+    A = rand(4, 4); B = rand(4, 4); x = rand(4)
+    # matrix-vector: BLAS, generic, and aliasing through views
+    @test_throws ArgumentError mul!(x, A, x)
+    @test_throws ArgumentError mul!(x, A, x, 2, 3)
+    @test_throws ArgumentError mul!(x, Symmetric(A), view(x, :))
+    @test_throws ArgumentError mul!(view(A, :, 1), A, x)
+    xb = big.(x)
+    @test_throws ArgumentError mul!(xb, big.(A), xb)
+    # row-vector output
+    @test_throws ArgumentError mul!(x', x', A)
+    # matrix-matrix: wrapped factors (symm/hemm, trmm, generic) and structured factors
+    for W in (adjoint, Symmetric, Hermitian, UpperTriangular, UpperHessenberg)
+        @test_throws ArgumentError mul!(A, W(A), B)
+        @test_throws ArgumentError mul!(A, B, W(A))
+    end
+    @test_throws ArgumentError mul!(A, A, Tridiagonal(B))
+    @test_throws ArgumentError mul!(A, Diagonal(view(A, :, 1)), A)
+    Ab = big.(A)
+    @test_throws ArgumentError mul!(Ab, Ab, big.(B))
+    # non-overlapping views of the same parent do not alias
+    V = rand(4, 3); V0 = copy(V)
+    @test mul!(view(V, :, 2), A, view(V, :, 1)) ≈ A * V0[:, 1]
+    @test mul!(view(V, 1:2, 3:3), view(V, 1:2, 1:2), view(V, 3:4, 1:1)) ≈ V[1:2, 1:2] * V[3:4, 1:1]
+    @static if COMPREHENSIVE
+        wrappers = (identity, adjoint, transpose, M -> view(M, :, :), Symmetric, Hermitian,
+            UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular, UpperHessenberg)
+        others = (M -> M, Tridiagonal, M -> SymTridiagonal(Symmetric(M)))
+        @testset for T in (Float64, ComplexF64, BigFloat), n in (2, 5)
+            for W in wrappers
+                for O in others
+                    C = rand(T, n, n); X = O(rand(T, n, n))
+                    @test_throws ArgumentError mul!(C, W(C), X)
+                    @test_throws ArgumentError mul!(C, W(C), X, 2, 3)
+                end
+                C = rand(T, n, n); X = rand(T, n, n); v = rand(T, n)
+                @test_throws ArgumentError mul!(C, X, W(C))
+                @test_throws ArgumentError mul!(C, X, W(C), 2, 3)
+                @test_throws ArgumentError mul!(C, W(C), W(C), 2, 3)
+                @test_throws ArgumentError mul!(view(C, :, 1), W(C), v)
+            end
+            X = rand(T, n, n); v = rand(T, n)
+            @test_throws ArgumentError mul!(v, X, v)
+            @test_throws ArgumentError mul!(v, X, v, 2, 3)
+        end
+    end
+end
+
+@testset "mul! with a factor that is applied in place" begin
+    @testset for T in (Float64, BigFloat, (@static COMPREHENSIVE ? (ComplexF64,) : ())...)
+        n = 4
+        M = rand(T, n, n)
+        factors = (UpperTriangular(M), UnitLowerTriangular(M), UpperTriangular(M)', Diagonal(M[:, 1]),
+            Bidiagonal(M[:, 1], M[1:n-1, 2], :U), Bidiagonal(M[:, 1], M[1:n-1, 2], :L))
+        for X in factors
+            Xm = Matrix(X)
+            C = rand(T, n, n); C0 = copy(C)
+            @test mul!(C, X, C) ≈ Xm * C0
+            C = rand(T, n, n); C0 = copy(C)
+            @test mul!(C, C, X) ≈ C0 * Xm
+            C = rand(T, n, n); C0 = copy(C)
+            @test mul!(C', X, C') ≈ Xm * C0'
+            v = rand(T, n); v0 = copy(v)
+            @test mul!(v, X, v) ≈ Xm * v0
+            # the same holds for a view or a wrapper that reads C at the same positions
+            C = rand(T, n, n); C0 = copy(C)
+            @test mul!(C, X, view(C, :, :)) ≈ Xm * C0
+            v = rand(T, n); v0 = copy(v)
+            @test mul!(v, X, view(v, :)) ≈ Xm * v0
+            C = rand(T, n, n); C0 = triu(C)
+            @test mul!(C, X, UpperTriangular(C)) ≈ Xm * C0
+            C = rand(T, n, n); C0 = triu(C)
+            if X isa LinearAlgebra.AbstractTriangular # of two triangular factors, the left one is applied in place
+                @test_throws ArgumentError mul!(C, UpperTriangular(C), X)
+            else
+                @test mul!(C, UpperTriangular(C), X) ≈ C0 * Xm
+            end
+            # a factor that overlaps C otherwise is copied into C first, which needs β == 0
+            V = rand(T, n, n+1); B0 = V[:, 1:n]
+            @test mul!(view(V, :, 2:n+1), X, view(V, :, 1:n)) ≈ Xm * B0
+            W = rand(T, n+1, n); A0 = W[1:n, :]
+            @test mul!(view(W, 2:n+1, :), view(W, 1:n, :), X) ≈ A0 * Xm
+            if X isa Union{Diagonal,Bidiagonal}
+                @test_throws ArgumentError mul!(view(V, :, 2:n+1), X, view(V, :, 1:n), 2, 3)
+            end
+            C = rand(T, n, n); C0 = copy(C)
+            if X isa Union{Diagonal,Bidiagonal}
+                @test mul!(C, X, C, 2, 3) ≈ 2Xm * C0 + 3C0
+                C = copy(C0)
+                @test mul!(C, C, X, 2, 3) ≈ 2C0 * Xm + 3C0
+            else
+                @test_throws ArgumentError mul!(C, X, C, 2, 3)
+                @test_throws ArgumentError mul!(C, C, X, 2, 3)
+            end
+        end
+        # the kernel for a Tridiagonal or SymTridiagonal left factor works in place as well
+        for X in (Tridiagonal(M), SymTridiagonal(Symmetric(M)))
+            Xm = Matrix(X)
+            C = rand(T, n, n); C0 = copy(C)
+            @test mul!(C, X, C, 2, 3) ≈ 2Xm * C0 + 3C0
+            v = rand(T, n); v0 = copy(v)
+            @test mul!(v, X, v) ≈ Xm * v0
+        end
+        # the structured kernels assume that the output is not one of the factors
+        U = UpperTriangular(rand(T, n, n))
+        @test_throws ArgumentError mul!(U, U, UpperTriangular(M))
+        # only one factor can be C or copied into it
+        C = rand(T, n, n)
+        @test_throws ArgumentError mul!(C, UpperTriangular(C), Diagonal(view(C, diagind(C))))
+        if T === Float64 # a factor whose elements cannot be stored in C is not copied
+            V = rand(T, n, n+1)
+            @test_throws ArgumentError mul!(reinterpret(Int, view(V, :, 2:n+1)), Diagonal(ones(Int, n)), view(V, :, 1:n))
+        end
+    end
+end
+
+@testset "issue #1948" begin
+    # views of different parents within one buffer are told apart by their memory ranges
+    buf = rand(9); A = rand(3, 3)
+    x0 = buf[1:3]
+    y = view(reshape(view(buf, 4:9), 3, 2), :, 1)
+    @test mul!(y, A, view(buf, 1:3)) ≈ A * x0
+    @test mul!(y, A, view(buf, 3:-1:1)) ≈ A * reverse(x0)
+    @test_throws ArgumentError mul!(y, A, view(buf, 2:4))
+    @test_throws ArgumentError mul!(y, A, view(buf, 6:-1:4))
+end
+
+@testset "lmul!/rmul! with factors that share memory" begin
+    @testset for T in (Float64, BigFloat, (@static COMPREHENSIVE ? (ComplexF64,) : ())...)
+        M = rand(T, 4, 4)
+        factors = (UpperTriangular(M), UnitLowerTriangular(M), UpperTriangular(M)',
+            Diagonal(view(M, :, 2)), Bidiagonal(view(M, 1:4, 2), view(M, 1:3, 3), :U))
+        for A in factors
+            M0 = copy(M)
+            @test_throws ArgumentError lmul!(A, M)
+            @test_throws ArgumentError rmul!(M, A)
+            @test_throws ArgumentError lmul!(A, view(M, :, 2))
+            @test_throws ArgumentError lmul!(A, M')
+            @test M == M0 # nothing is written before the check
+        end
+        # structured factors sharing memory with each other
+        d = rand(T, 4)
+        @test_throws ArgumentError lmul!(Diagonal(d), Tridiagonal(rand(T, 3), d, rand(T, 3)))
+        @test_throws ArgumentError rmul!(Tridiagonal(rand(T, 3), d, rand(T, 3)), Diagonal(d))
+        @test_throws ArgumentError lmul!(Diagonal(d), Bidiagonal(d, rand(T, 3), :U))
+        @test_throws ArgumentError rmul!(Bidiagonal(d, rand(T, 3), :U), Diagonal(d))
+        U = UpperTriangular(rand(T, 4, 4)); U0 = copy(parent(U))
+        @test_throws ArgumentError rmul!(U, U)
+        @test_throws ArgumentError rmul!(U, UnitUpperTriangular(parent(U)))
+        Dview = Diagonal(view(parent(U), diagind(parent(U))))
+        @test_throws ArgumentError lmul!(Dview, U)
+        @test_throws ArgumentError rmul!(U, Dview)
+        @test parent(U) == U0
+    end
+end
+
+@testset "ldiv!/rdiv! with operands that share memory" begin
+    @testset for T in (Float64, BigFloat, (@static COMPREHENSIVE ? (ComplexF64,) : ())...)
+        M = rand(T, 4, 4) + 4I
+        M[:, 2] .+= 10 # keep the banded matrices built from columns 1:3 well-conditioned
+        factors = (UpperTriangular(M), UnitLowerTriangular(M), UpperTriangular(M)',
+            Diagonal(view(M, :, 2)), Bidiagonal(view(M, 1:4, 2), view(M, 1:3, 3), :U),
+            Tridiagonal(view(M, 1:3, 1), view(M, 1:4, 2), view(M, 1:3, 3)), UpperHessenberg(M))
+        for A in factors
+            M0 = copy(M)
+            @test_throws ArgumentError ldiv!(A, M)
+            @test_throws ArgumentError ldiv!(A, view(M, :, 2))
+            @test_throws ArgumentError ldiv!(M, A, rand(T, 4, 4))
+            A isa Tridiagonal || @test_throws ArgumentError rdiv!(M, A) # no rdiv! for Tridiagonal
+            @test M == M0 # nothing is written before the check
+        end
+        # the right-hand side may be the output, as in the 2-arg methods
+        A = UpperTriangular(rand(T, 4, 4) + 4I); B = rand(T, 4, 2); B0 = copy(B)
+        @test ldiv!(B, A, B) ≈ Matrix(A) \ B0
+        D = Diagonal(rand(T, 4) .+ 1); B = rand(T, 4, 2); B0 = copy(B)
+        @test ldiv!(B, D, B) ≈ Matrix(D) \ B0
+        # but must not overlap it otherwise, except in the BLAS methods, which copy B into the
+        # output first
+        for A in (Diagonal(M[:, 2]), Bidiagonal(M[:, 2], M[1:3, 3], :U), Bidiagonal(M[:, 2], M[1:3, 3], :L),
+                (T === BigFloat ? (UpperTriangular(M), LowerTriangular(M)') : ())...)
+            V = rand(T, 4, 3)
+            @test_throws ArgumentError ldiv!(view(V, :, 2:3), A, view(V, :, 1:2))
+        end
+        # the SymTridiagonal solvers work on an LDLt copy, so sharing memory is fine there
+        S = SymTridiagonal(view(M, 1:4, 2), view(M, 1:3, 3)); S0 = Matrix(S); M0 = copy(M)
+        @test ldiv!(S, M) ≈ S0 \ M0
+    end
+end
+
+@testset "aliasing checks compare the views inside wrappers" begin
+    @testset for T in (Float64, ComplexF64, (@static COMPREHENSIVE ? (BigFloat,) : ())...)
+        function mkV()
+            V = rand(T, 4, 6)
+            V[:, 2] .+= 20 # keep the matrices built from columns 1:4 well-conditioned
+            for i in 1:4; V[i, i] += 10; end
+            return V
+        end
+        x = rand(T, 4)
+        # structured matrices built from views of the columns 1:4 of V
+        D(V) = Diagonal(view(V, :, 2))
+        Bi(V) = Bidiagonal(view(V, 1:4, 2), view(V, 1:3, 3), :U)
+        Tri(V) = Tridiagonal(view(V, 1:3, 1), view(V, 1:4, 2), view(V, 1:3, 3))
+        S(V) = Symmetric(view(V, :, 1:4))
+        U(V) = UpperTriangular(view(V, :, 1:4))
+        for mk in (D, Bi, V -> Bi(V)', Tri, S, U, V -> U(V)')
+            # columns 5 and 6 of V don't overlap with A (a new V each time, as ldiv! with a
+            # Tridiagonal overwrites it)
+            V = mkV(); A = mk(V); Am = Matrix(A)
+            @test mul!(view(V, :, 5), A, x) ≈ Am * x
+            if !(A isa Union{Tridiagonal,Symmetric}) # no in-place lmul! for these
+                y = V[:, 6]
+                @test lmul!(A, view(V, :, 6)) ≈ Am * y
+            end
+            if !(A isa Symmetric) # no in-place ldiv! for Symmetric
+                y = V[:, 6]
+                @test ldiv!(A, view(V, :, 6)) ≈ Am \ y
+            end
+        end
+        # overlapping views are still caught
+        V = mkV()
+        @test_throws ArgumentError mul!(view(V, :, 2), D(V), x)
+        @test_throws ArgumentError mul!(view(V, :, 4), S(V), x)
+        @test_throws ArgumentError lmul!(D(V), view(V, :, 2))
+        @test_throws ArgumentError lmul!(Bi(V)', view(V, :, 3))
+        @test_throws ArgumentError ldiv!(Tri(V), view(V, :, 1))
+        @test_throws ArgumentError ldiv!(U(V), view(V, :, 4))
+    end
+end
+
+@testset "empty views of different arrays do not alias" begin
+    # empty arrays of different shapes may share their memory
+    E = view(zeros(0, 0), 1:0, 1:0)
+    @test ldiv!(UpperTriangular(E), view(zeros(0), 1:0)) == zeros(0)
+    @test lmul!(UpperTriangular(E), view(zeros(0, 2), 1:0, :)) == zeros(0, 2)
+    @test mul!(E, view(zeros(0, 3), 1:0, :), view(zeros(3, 0), :, 1:0)) == zeros(0, 0)
+    # a nonempty banded matrix with an empty off-diagonal
+    B = Bidiagonal(view([2.0], 1:1), view(zeros(0), 1:0), :U)
+    X = view(zeros(1, 0), :, 1:0)
+    @test ldiv!(B, X) == zeros(1, 0)
+    @test lmul!(B, X) == zeros(1, 0)
+    @test mul!(X, B, zeros(1, 0)) == zeros(1, 0)
 end
 
 @testset "#35163" begin
@@ -836,7 +1272,7 @@ function test_mul(C, A, B, S)
 end
 
 @testset "mul! vs * for special types" begin
-    eltypes = [Float32, Float64, Int64(-100):Int64(100)]
+    eltypes = [Float64, Int64(-100):Int64(100), (@static COMPREHENSIVE ? (Float32,) : ())...]
     for k in [3, 4, 10]
         T = rand(eltypes)
         bi1 = Bidiagonal(rand(T, k), rand(T, k - 1), rand([:U, :L]))
@@ -880,8 +1316,8 @@ end
         @test_throws DimensionMismatch mul!(full43, tri44, tri33)
         @test_throws DimensionMismatch mul!(full44, tri44, tri33)
         @test_throws DimensionMismatch mul!(full44, tri44, full43)
-        @test_throws DimensionMismatch mul!(full43, tri33, full43)
-        @test_throws DimensionMismatch mul!(full43, full43, tri44)
+        @test_throws DimensionMismatch mul!(copy(full43), tri33, full43)
+        @test_throws DimensionMismatch mul!(copy(full43), full43, tri44)
     end
 end
 
@@ -1107,6 +1543,15 @@ end
     @test M44 * M42 * M24 ≈ (M44 * M42) * M24 ≈ M44 * (M42 * M24)
 end
 
+@testset "3-arg *, RealOrComplex * Matrix{Complex} * Matrix{Real}" begin
+    a = 0.5 + 2.5im
+    A = randn(ComplexF64, 5, 5)
+    B = randn(Float64, 5, 5)
+    b = randn(Float64, 5)
+    @test a*A*B ≈ real(a)*A*B + im*(imag(a)*A*B) ≈ A * (a*B)
+    @test a*A*b ≈ real(a)*A*b + im*(imag(a)*A*b) ≈ A * (a*b)
+end
+
 @testset "4-arg *, by type" begin
     y = [im, 20, 30 + 40im]
     z = [-1, 200 + im, -3]
@@ -1263,6 +1708,95 @@ end
         @test M' * M' == Mod.(A' * A', 20)
         @test M * M[:, 1] == Mod.(A * A[:, 1], 20)
         @test M' * M[:, 1] == Mod.(A' * A[:, 1], 20)
+    end
+end
+
+@testset "generic matmul checks axes (issue #1670)" begin
+    @testset "n = $n, T = $T" for n in (2, 3, 4), T in (Float64, Int, (@static COMPREHENSIVE ? (BigFloat,) : ())...)
+        M1 = rand(T <: Integer ? (1:9) : T, n, n)
+        M2 = rand(T <: Integer ? (1:9) : T, n, n)
+        Or = OffsetArray(M1, -2, 0) # offset rows
+        Oc = OffsetArray(M1, 0, -2) # offset columns
+        @testset "mismatched axes" begin
+            for W in (identity, adjoint, transpose, Symmetric, Hermitian, UpperHessenberg)
+                @test_throws DimensionMismatch W(M2) * Or
+                @test_throws DimensionMismatch Oc * W(M2)
+            end
+            # the result of * is one-based, whereas the axes of the product are offset
+            @test_throws DimensionMismatch Or * M2
+            @test_throws DimensionMismatch M2 * Oc
+            @test_throws DimensionMismatch mul!(similar(M1), Or, M2)
+            @test_throws DimensionMismatch mul!(similar(M1), M2, Oc)
+            @test_throws DimensionMismatch mul!(similar(M1), M2, Or, 2, 3)
+            @test_throws DimensionMismatch mul!(OffsetArray(similar(M1), -2, 0), M1, M2)
+            @test_throws DimensionMismatch mul!(OffsetArray(similar(M1), 0, -2), M1, M2)
+            @test_throws DimensionMismatch mul!(OffsetArray(similar(M1), 0, -2), M1, M2, 2, 3)
+            @test_throws DimensionMismatch LinearAlgebra.generic_matmatmul!(similar(M1), 'N', 'N', Or, M2, true, false)
+        end
+        @testset "matching axes" begin
+            A = OffsetArray(M1, -2, 3)
+            B = OffsetArray(M2, 3, 1)
+            C = OffsetArray(zeros(T, n, n), -2, 1)
+            @test mul!(C, A, B) ≈ OffsetArray(M1 * M2, axes(C))
+            C .= 1
+            @test mul!(C, A, B, 2, 3) ≈ OffsetArray(2 * M1 * M2 .+ 3, axes(C))
+            C2 = OffsetArray(zeros(T, n, n), 3, 1)
+            @test mul!(C2, adjoint(A), OffsetArray(M2, -2, 1)) ≈ OffsetArray(M1' * M2, axes(C2))
+        end
+    end
+end
+
+@testset "BLAS eltypes falling back to generic multiplication" begin
+    Random.seed!(1234)
+    naive(A, B) = [sum(A[i,k]*B[k,j] for k in axes(A,2)) for i in axes(A,1), j in axes(B,2)]
+    naivev(A, x) = [sum(A[i,k]*x[k] for k in axes(A,2)) for i in axes(A,1)]
+    A, B = rand(4, 4), rand(4, 4)
+    # Symmetric/Hermitian times matrix, with a coefficient that BLAS can't take
+    for W in (Symmetric, Hermitian)
+        C = rand(4, 4)
+        @test mul!(copy(C), W(A), B, big(2), 3) ≈ 2naive(W(A), B) + 3C
+        @test mul!(copy(C), B, W(A), big(2), 3) ≈ 2naive(B, W(A)) + 3C
+    end
+    # Symmetric/Hermitian times vector, with a parent that is not unit-strided, and with
+    # complex vectors
+    Av = view(rand(8, 8), 1:2:8, 1:2:8)
+    x, y = rand(4), rand(4)
+    xc, yc = rand(ComplexF64, 4), rand(ComplexF64, 4)
+    for W in (Symmetric, Hermitian)
+        @test mul!(copy(y), W(Av), x, 2, 3) ≈ 2naivev(W(Av), x) + 3y
+        @test mul!(copy(yc), W(A), xc, 2, 3) ≈ 2naivev(W(A), xc) + 3yc
+    end
+    # output aliased with an input
+    Ac = rand(ComplexF64, 4, 4)
+    @test_throws ArgumentError mul!(A, A, B)
+    @test_throws ArgumentError mul!(B, A, B)
+    @test_throws ArgumentError mul!(Ac, Ac, B)
+    # complex times real, with a complex coefficient
+    C = rand(ComplexF64, 4, 4)
+    @test mul!(copy(C), Ac, B, 2+im, 3) ≈ (2+im)*naive(Ac, B) + 3C
+    # internal helpers
+    @test LinearAlgebra.gemm_wrapper('S', 'N', A, B) ≈ naive(Symmetric(A), B)
+    @test_throws DimensionMismatch LinearAlgebra.generic_syrk!(zeros(BigFloat, 3, 3),
+                                                               big.(rand(4, 2)), false, true, 1, 0)
+end
+
+@testset "mul! with transposition characters" begin
+    A, B, C = rand(3, 4), rand(3, 2), rand(4, 2)
+    @test mul!(copy(C), 'T', 'N', A, B, 2, 3) ≈ 2transpose(A)*B + 3C
+    @test mul!(copy(C), 'C', 'N', complex(A), B, 2, 3) ≈ 2A'*B + 3C
+    x, y = rand(3), rand(4)
+    @test mul!(copy(y), 'T', A, x, 2, 3) ≈ 2transpose(A)*x + 3y
+    Ab, xb, yb = big.(A), big.(x), big.(y)
+    @test mul!(copy(yb), 'T', Ab, xb, 2, 3) ≈ 2transpose(Ab)*xb + 3yb
+end
+
+@testset "copy_transpose! with a transposition character" begin
+    M = rand(ComplexF64, 3, 4)
+    for (tM, ref) in (('N', transpose(M[1:3, 2:3])), ('T', M[2:3, 1:3]), ('C', conj(M[2:3, 1:3])))
+        B = zeros(ComplexF64, 5, 5)
+        @test LinearAlgebra.copy_transpose!(B, 2:3, 3:5, tM, M, 1:3, 2:3) === B
+        @test B[2:3, 3:5] == ref
+        @test count(!iszero, B) == 6
     end
 end
 

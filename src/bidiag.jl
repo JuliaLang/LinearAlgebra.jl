@@ -106,11 +106,11 @@ julia> Bidiagonal(A, :L) # contains the main diagonal and first subdiagonal of A
  ⋅  ⋅  4  4
 ```
 """
+Bidiagonal(A::AbstractMatrix, uplo::Symbol)
+
 function (::Type{Bi})(A::AbstractMatrix, uplo::Symbol) where {Bi<:Bidiagonal}
     Bi(diag(A, 0), diag(A, uplo === :U ? 1 : -1), uplo)
 end
-
-
 Bidiagonal(A::Bidiagonal) = A
 Bidiagonal{T}(A::Bidiagonal{T}) where {T} = A
 Bidiagonal{T}(A::Bidiagonal) where {T} = Bidiagonal{T}(A.dv, A.ev, A.uplo)
@@ -124,33 +124,33 @@ uplo(B::Bidiagonal) = sym_uplo(B.uplo)
 
 _offdiagind(uplo) = uplo == 'U' ? 1 : -1
 
-@inline function Base.isassigned(A::Bidiagonal, i::Int, j::Int)
+@inline function Base.isassigned(A::Bidiagonal, i::Signed, j::Signed)
     @boundscheck checkbounds(Bool, A, i, j) || return false
     if i == j
         return @inbounds isassigned(A.dv, i)
-    elseif i == j - _offdiagind(A.uplo)
+    elseif i == j - oftype(j, _offdiagind(A.uplo))
         return @inbounds isassigned(A.ev, A.uplo == 'U' ? i : j)
     else
         return true
     end
 end
 
-@inline function Base.isstored(A::Bidiagonal, i::Int, j::Int)
+@inline function Base.isstored(A::Bidiagonal, i::Signed, j::Signed)
     @boundscheck checkbounds(A, i, j)
     if i == j
         return @inbounds Base.isstored(A.dv, i)
-    elseif i == j - _offdiagind(A.uplo)
+    elseif i == j - oftype(j, _offdiagind(A.uplo))
         return @inbounds Base.isstored(A.ev, A.uplo == 'U' ? i : j)
     else
         return false
     end
 end
 
-@inline function getindex(A::Bidiagonal{T}, i::Int, j::Int) where T
+@inline function getindex(A::Bidiagonal{T}, i::Signed, j::Signed) where T
     @boundscheck checkbounds(A, i, j)
     if i == j
         return @inbounds A.dv[i]
-    elseif i == j - _offdiagind(A.uplo)
+    elseif i == j - oftype(j, _offdiagind(A.uplo))
         return @inbounds A.ev[A.uplo == 'U' ? i : j]
     else
         return diagzero(A, i, j)
@@ -169,11 +169,11 @@ end
     end
 end
 
-@inline function setindex!(A::Bidiagonal, x, i::Integer, j::Integer)
+@inline function setindex!(A::Bidiagonal, x, i::Signed, j::Signed)
     @boundscheck checkbounds(A, i, j)
     if i == j
         @inbounds A.dv[i] = x
-    elseif i == j - _offdiagind(A.uplo)
+    elseif i == j - oftype(j, _offdiagind(A.uplo))
         @inbounds A.ev[A.uplo == 'U' ? i : j] = x
     elseif !iszero(x)
         throw(ArgumentError(LazyString(lazy"cannot set entry ($i, $j) off the ",
@@ -249,6 +249,7 @@ AbstractMatrix{T}(A::Bidiagonal{T}) where {T} = copy(A)
 
 function convert(::Type{T}, A::AbstractMatrix) where T<:Bidiagonal
     checksquare(A)
+    A isa T && return A
     isbanded(A, -1, 1) || throw(InexactError(:convert, T, A))
     iszero(diagview(A, 1)) ? T(A, :L) :
         iszero(diagview(A, -1)) ? T(A, :U) : throw(InexactError(:convert, T, A))
@@ -257,12 +258,18 @@ end
 similar(B::Bidiagonal, ::Type{T}) where {T} = Bidiagonal(similar(B.dv, T), similar(B.ev, T), B.uplo)
 similar(B::Bidiagonal, ::Type{T}, dims::Union{Dims{1},Dims{2}}) where {T} = similar(B.dv, T, dims)
 
+Base.dataids(B::Bidiagonal) = (_band_dataids(B.dv)..., _band_dataids(B.ev)...)
+aliasparts(B::Bidiagonal) = (aliasparts(B.dv)..., aliasparts(B.ev)...)
+lmulinplace(::Bidiagonal, α, β) = true
+rmulinplace(::Bidiagonal, α, β) = true
+_isstructured(::Bidiagonal) = true
+Base.unaliascopy(B::Bidiagonal) = Bidiagonal(Base.unaliascopy(B.dv), Base.unaliascopy(B.ev), B.uplo)
+
 tr(B::Bidiagonal) = sum(B.dv)
 
 function kron(A::Diagonal, B::Bidiagonal)
-    # `_droplast!` is only guaranteed to work with `Vector`
-    kdv = convert(Vector, kron(diag(A), B.dv))
-    kev = _droplast!(convert(Vector, kron(diag(A), _pushzero(B.ev))))
+    kdv = kron(A.diag, B.dv)
+    kev = _diagonal_kron!(similar(kdv, length(kdv) - 1), A.diag, B.ev)
     Bidiagonal(kdv, kev, B.uplo)
 end
 
@@ -272,24 +279,37 @@ end
 
 #Singular values
 svdvals!(M::Bidiagonal{<:BlasReal}) = LAPACK.bdsdc!(M.uplo, 'N', M.dv, M.ev)[1]
-function svd!(M::Bidiagonal{<:BlasReal}; full::Bool = false)
-    d, e, U, Vt, Q, iQ = LAPACK.bdsdc!(M.uplo, 'I', M.dv, M.ev)
-    SVD(U, d, Vt)
+# M is square, so the full and the thin SVD coincide and `full` has no effect
+function svd!(M::Bidiagonal{<:BlasReal}; full::Bool = false, alg::Algorithm = default_svd_alg(M), atol::Number=zero(real(eltype(M))), rtol::Real=0)
+    d, U, Vt = _svd!(M, alg)
+    d[_count_svdvals(d, atol, rtol)+1:end] .= 0
+    return SVD(U, d, Vt)
 end
-function svd(M::Bidiagonal; kw...)
-    svd!(copy(M), kw...)
+_svd!(M::Bidiagonal{<:BlasReal}, alg::Algorithm) =
+    throw(ArgumentError("Unsupported value for `alg` keyword."))
+function _svd!(M::Bidiagonal{<:BlasReal}, ::DivideAndConquer)
+    d, _, U, Vt, _, _ = LAPACK.bdsdc!(M.uplo, 'I', M.dv, M.ev)
+    return d, U, Vt
 end
+function _svd!(M::Bidiagonal{T}, ::QRIteration) where {T<:BlasReal}
+    n = size(M, 1)
+    d, Vt, U, _ = LAPACK.bdsqr!(M.uplo, M.dv, M.ev, Matrix{T}(I, n, n), Matrix{T}(I, n, n), Matrix{T}(undef, n, 0))
+    return d, U, Vt
+end
+# other element types use the generic method, which computes the SVD of a dense copy
+svd(M::Bidiagonal{<:BlasReal}; kw...) = svd!(copy(M); kw...)
 
 ###################
 #     opnorm      #
 ###################
 
 function _opnorm1Inf(B::Bidiagonal, p)
+    isempty(B.dv) && return norm(B.dv)
     size(B, 1) == 1 && return norm(first(B.dv))
     case = xor(p == 1, istriu(B))
     normd1, normdend = norm(first(B.dv)), norm(last(B.dv))
     normd1, normdend = case ? (zero(normd1), normdend) : (normd1, zero(normdend))
-    return max(mapreduce(t -> sum(norm, t), max, zip(view(B.dv, (1:length(B.ev)) .+ !case), B.ev)), normdend)
+    return max(mapreduce(t -> sum(norm, t), max, zip(view(B.dv, (1:length(B.ev)) .+ !case), B.ev)), normd1, normdend)
 end
 
 ####################
@@ -345,45 +365,6 @@ end
 
 iszero(M::Bidiagonal) = iszero(M.dv) && iszero(M.ev)
 isone(M::Bidiagonal) = all(isone, M.dv) && iszero(M.ev)
-Base.@constprop :aggressive function istriu(M::Bidiagonal, k::Integer=0)
-    if M.uplo == 'U'
-        if k <= 0
-            return true
-        elseif k == 1
-            return iszero(M.dv)
-        else # k >= 2
-            return iszero(M.dv) && iszero(M.ev)
-        end
-    else # M.uplo == 'L'
-        if k <= -1
-            return true
-        elseif k == 0
-            return iszero(M.ev)
-        else # k >= 1
-            return iszero(M.ev) && iszero(M.dv)
-        end
-    end
-end
-Base.@constprop :aggressive function istril(M::Bidiagonal, k::Integer=0)
-    if M.uplo == 'U'
-        if k >= 1
-            return true
-        elseif k == 0
-            return iszero(M.ev)
-        else # k <= -1
-            return iszero(M.ev) && iszero(M.dv)
-        end
-    else # M.uplo == 'L'
-        if k >= 0
-            return true
-        elseif k == -1
-            return iszero(M.dv)
-        else # k <= -2
-            return iszero(M.dv) && iszero(M.ev)
-        end
-    end
-end
-isdiag(M::Bidiagonal) = iszero(M.ev)
 issymmetric(M::Bidiagonal) = isdiag(M) && all(issymmetric, M.dv)
 ishermitian(M::Bidiagonal) = isdiag(M) && all(ishermitian, M.dv)
 
@@ -469,8 +450,8 @@ function rmul!(B::Bidiagonal, x::Number)
         row, col = 1 + isupper, 1 + !isupper
         # ensure that zeros are preserved on scaling
         y = B[row,col] * x
-        iszero(y) || throw(ArgumentError(LazyString(lazy"cannot set index ($row, $col) off ",
-            lazy"the tridiagonal band to a nonzero value ($y)")))
+        iszero(y) || throw(ArgumentError(LazyString(lazy"cannot set index ($row, $col) off the ",
+            isupper ? "upper" : "lower", " bidiagonal band to a nonzero value ($y)")))
     end
     rmul!(B.dv, x)
     rmul!(B.ev, x)
@@ -482,8 +463,8 @@ function lmul!(x::Number, B::Bidiagonal)
         row, col = 1 + isupper, 1 + !isupper
         # ensure that zeros are preserved on scaling
         y = x * B[row,col]
-        iszero(y) || throw(ArgumentError(LazyString(lazy"cannot set index ($row, $col) off ",
-            lazy"the tridiagonal band to a nonzero value ($y)")))
+        iszero(y) || throw(ArgumentError(LazyString(lazy"cannot set index ($row, $col) off the ",
+            isupper ? "upper" : "lower", " bidiagonal band to a nonzero value ($y)")))
     end
     lmul!(x, B.dv)
     lmul!(x, B.ev)
@@ -522,6 +503,7 @@ end
 # B .= A * B
 function lmul!(A::Bidiagonal, B::AbstractVecOrMat)
     matmul_size_check(size(A), size(B))
+    checkaliasing(B, A)
     (; dv, ev) = A
     if A.uplo == 'U'
         for k in axes(B,2)
@@ -543,6 +525,7 @@ end
 # B .= D * B
 function lmul!(D::Diagonal, B::Bidiagonal)
     matmul_size_check(size(D), size(B))
+    checkaliasing(B, D)
     (; dv, ev) = B
     isL = B.uplo == 'L'
     iszero(size(D,1)) && return B
@@ -555,7 +538,8 @@ function lmul!(D::Diagonal, B::Bidiagonal)
 end
 # B .= B * A
 function rmul!(B::AbstractMatrix, A::Bidiagonal)
-    matmul_size_check(size(A), size(B))
+    matmul_size_check(size(B), size(A))
+    checkaliasing(B, A)
     (; dv, ev) = A
     if A.uplo == 'U'
         for k in reverse(axes(dv,1)[2:end])
@@ -581,6 +565,7 @@ end
 # B .= B * D
 function rmul!(B::Bidiagonal, D::Diagonal)
     matmul_size_check(size(B), size(D))
+    checkaliasing(B, D)
     (; dv, ev) = B
     isU = B.uplo == 'U'
     iszero(size(D,1)) && return B
@@ -1267,26 +1252,6 @@ function _dibimul_nonzeroalpha!(C::Bidiagonal, A::Diagonal, B::Bidiagonal, _add)
     C
 end
 
-function mul(A::UpperOrUnitUpperTriangular, B::Bidiagonal)
-    C = _mul(A, B)
-    return B.uplo == 'U' ? UpperTriangular(C) : C
-end
-
-function mul(A::LowerOrUnitLowerTriangular, B::Bidiagonal)
-    C = _mul(A, B)
-    return B.uplo == 'L' ? LowerTriangular(C) : C
-end
-
-function mul(A::Bidiagonal, B::UpperOrUnitUpperTriangular)
-    C = _mul(A, B)
-    return A.uplo == 'U' ? UpperTriangular(C) : C
-end
-
-function mul(A::Bidiagonal, B::LowerOrUnitLowerTriangular)
-    C = _mul(A, B)
-    return A.uplo == 'L' ? LowerTriangular(C) : C
-end
-
 function dot(x::AbstractVector, B::Bidiagonal, y::AbstractVector)
     require_one_based_indexing(x, y)
     nx, ny = length(x), length(y)
@@ -1323,6 +1288,8 @@ end
 ldiv!(A::Bidiagonal, b::AbstractVecOrMat) = @inline ldiv!(b, A, b)
 function ldiv!(c::AbstractVecOrMat, A::Bidiagonal, b::AbstractVecOrMat)
     require_one_based_indexing(c, A, b)
+    checkaliasing(c, A) # c may be b, as in the 2-arg ldiv!(A, b)
+    checkoverlap(c, b)
     N = size(A, 1)
     mb, nb = size(b, 1), size(b, 2)
     if N != mb
@@ -1355,38 +1322,26 @@ function ldiv!(c::AbstractVecOrMat, A::Bidiagonal, b::AbstractVecOrMat)
     end
     return c
 end
+# backward compatibility
+ldiv!(A::AdjOrTrans{<:Any, <:Bidiagonal}, B::AbstractVecOrMat) = ldiv!(wrapperop(A)(parent(A)), B)
+ldiv!(c::AbstractVecOrMat, A::AdjOrTrans{<:Any,<:Bidiagonal}, b::AbstractVecOrMat) =
+    ldiv!(c, wrapperop(A)(parent(A)), b)
 
 ### Generic promotion methods and fallbacks
 \(A::Bidiagonal, B::AbstractVecOrMat) =
-    ldiv!(matprod_dest(A, B, promote_op(\, eltype(A), eltype(B))), A, B)
+    postop_proc(\, ldiv!(matop_dest(\, A, B), A, B), A, B)
+\(A::AdjOrTrans{<:Any,<:Bidiagonal}, B::AbstractVecOrMat) = wrapperop(A)(parent(A)) \ B
 
-### Triangular specializations
-for tri in (:UpperTriangular, :UnitUpperTriangular)
-    @eval function \(B::Bidiagonal, U::$tri)
-        A = ldiv!(matprod_dest(B, U, promote_op(\, eltype(B), eltype(U))), B, U)
-        return B.uplo == 'U' ? UpperTriangular(A) : A
-    end
-    @eval function \(U::$tri, B::Bidiagonal)
-        A = ldiv!(matprod_dest(U, B, promote_op(\, eltype(U), eltype(B))), U, B)
-        return B.uplo == 'U' ? UpperTriangular(A) : A
-    end
-end
-for tri in (:LowerTriangular, :UnitLowerTriangular)
-    @eval function \(B::Bidiagonal, L::$tri)
-        A = ldiv!(matprod_dest(B, L, promote_op(\, eltype(B), eltype(L))), B, L)
-        return B.uplo == 'L' ? LowerTriangular(A) : A
-    end
-    @eval function \(L::$tri, B::Bidiagonal)
-        A = ldiv!(matprod_dest(L, B, promote_op(\, eltype(L), eltype(B))), L, B)
-        return B.uplo == 'L' ? LowerTriangular(A) : A
-    end
-end
-
-### Diagonal specialization
-function \(B::Bidiagonal, D::Diagonal)
-    A = ldiv!(similar(D, promote_op(\, eltype(B), eltype(D)), size(D)), B, D)
-    return B.uplo == 'U' ? UpperTriangular(A) : LowerTriangular(A)
-end
+postop_proc(::Union{typeof(*),typeof(\)}, C, B::Bidiagonal, ::UpperOrUnitUpperTriangular) = B.uplo == 'U' ? UpperTriangular(C) : C
+postop_proc(::typeof(/), C, B::Bidiagonal, ::UpperOrUnitUpperTriangular) = B.uplo == 'U' ? UpperTriangular(C) : C
+postop_proc(::Union{typeof(*),typeof(/)}, C, ::UpperOrUnitUpperTriangular, B::Bidiagonal) = B.uplo == 'U' ? UpperTriangular(C) : C
+postop_proc(::typeof(\), C, ::UpperOrUnitUpperTriangular, B::Bidiagonal) = B.uplo == 'U' ? UpperTriangular(C) : C
+postop_proc(::Union{typeof(*),typeof(\)}, C, B::Bidiagonal, ::LowerOrUnitLowerTriangular) = B.uplo == 'L' ? LowerTriangular(C) : C
+postop_proc(::typeof(/), C, B::Bidiagonal, ::LowerOrUnitLowerTriangular) = B.uplo == 'L' ? LowerTriangular(C) : C
+postop_proc(::Union{typeof(*),typeof(/)}, C, ::LowerOrUnitLowerTriangular, B::Bidiagonal) = B.uplo == 'L' ? LowerTriangular(C) : C
+postop_proc(::typeof(\), C, ::LowerOrUnitLowerTriangular, B::Bidiagonal) = B.uplo == 'L' ? LowerTriangular(C) : C
+postop_proc(::typeof(\), C, B::Bidiagonal, ::Diagonal) = B.uplo == 'U' ? UpperTriangular(C) : LowerTriangular(C)
+postop_proc(::typeof(/), C, ::Diagonal, B::Bidiagonal) = B.uplo == 'U' ? UpperTriangular(C) : LowerTriangular(C)
 
 function _rdiv!(C::AbstractMatrix, A::AbstractMatrix, B::Bidiagonal)
     require_one_based_indexing(C, A, B)
@@ -1398,7 +1353,7 @@ function _rdiv!(C::AbstractMatrix, A::AbstractMatrix, B::Bidiagonal)
     if mc != m || nc != n
         throw(DimensionMismatch(lazy"expect output to have size ($m, $n), but got ($mc, $nc)"))
     end
-
+    iszero(n) && return C
     zi = findfirst(iszero, B.dv)
     isnothing(zi) || throw(SingularException(zi))
 
@@ -1429,38 +1384,14 @@ function _rdiv!(C::AbstractMatrix, A::AbstractMatrix, B::Bidiagonal)
     end
     C
 end
-rdiv!(A::AbstractMatrix, B::Bidiagonal) = @inline _rdiv!(A, A, B)
+rdiv!(A::AbstractMatrix, B::Bidiagonal) = (checkaliasing(A, B); @inline _rdiv!(A, A, B))
+# backward compatibility
+rdiv!(A::AbstractMatrix, B::AdjOrTrans{<:Any,<:Bidiagonal}) = rdiv!(A, wrapperop(B)(parent(B)))
+_rdiv!(C::AbstractMatrix, A::AbstractMatrix, B::AdjOrTrans{<:Any,<:Bidiagonal}) =
+    _rdiv!(C, A, wrapperop(B)(parent(B)))
 
 /(A::AbstractMatrix, B::Bidiagonal) =
-    _rdiv!(similar(A, promote_op(/, eltype(A), eltype(B)), size(A)), A, B)
-
-### Triangular specializations
-for tri in (:UpperTriangular, :UnitUpperTriangular)
-    @eval function /(U::$tri, B::Bidiagonal)
-        A = _rdiv!(matprod_dest(U, B, promote_op(/, eltype(U), eltype(B))), U, B)
-        return B.uplo == 'U' ? UpperTriangular(A) : A
-    end
-    @eval function /(B::Bidiagonal, U::$tri)
-        A = _rdiv!(matprod_dest(B, U, promote_op(/, eltype(B), eltype(U))), B, U)
-        return B.uplo == 'U' ? UpperTriangular(A) : A
-    end
-end
-for tri in (:LowerTriangular, :UnitLowerTriangular)
-    @eval function /(L::$tri, B::Bidiagonal)
-        A = _rdiv!(matprod_dest(L, B, promote_op(/, eltype(L), eltype(B))), L, B)
-        return B.uplo == 'L' ? LowerTriangular(A) : A
-    end
-    @eval function /(B::Bidiagonal, L::$tri)
-        A = _rdiv!(matprod_dest(B, L, promote_op(/, eltype(B), eltype(L))), B, L)
-        return B.uplo == 'L' ? LowerTriangular(A) : A
-    end
-end
-
-### Diagonal specialization
-function /(D::Diagonal, B::Bidiagonal)
-    A = _rdiv!(similar(D, promote_op(/, eltype(D), eltype(B)), size(D)), D, B)
-    return B.uplo == 'U' ? UpperTriangular(A) : LowerTriangular(A)
-end
+    postop_proc(/, _rdiv!(matop_dest(/, A, B), A, B), A, B)
 
 # disambiguation
 /(A::AdjointAbsVec, B::Bidiagonal) = adjoint(adjoint(B) \ parent(A))
@@ -1481,7 +1412,7 @@ for (T, uplo) in ((:UpperTriangular, :(:U)), (:LowerTriangular, :(:L)))
         ev = A.ev
         n = length(dv)
         @inbounds for i in 1:n-1
-            iszero(dv[i]) && throw(ZeroPivotException(i))
+            iszero(dv[i]) && return $T(A), convert(BlasInt, i)
             ev[i] /= dv[i]
             dv[i+1] -= abs2(ev[i])*dv[i]
             Akk = dv[i]
@@ -1492,52 +1423,49 @@ for (T, uplo) in ((:UpperTriangular, :(:U)), (:LowerTriangular, :(:L)))
             dv[i] = Akk
             ev[i] *= dv[i]
         end
-        Akk = dv[n]
-        Akk, info = _chol!(Akk, $T)
-        if info != 0
-            return $T(A), convert(BlasInt, n)
+        if n > 0
+            Akk = dv[n]
+            Akk, info = _chol!(Akk, $T)
+            if info != 0
+                return $T(A), convert(BlasInt, n)
+            end
+            dv[n] = Akk
         end
-        dv[n] = Akk
         B = Bidiagonal(dv, ev, $uplo)
         return $T(B), convert(BlasInt, 0)
     end
 end
 
 # Eigensystems
-eigvals(M::Bidiagonal) = copy(M.dv)
-function eigvecs(M::Bidiagonal{T}) where T
+# permute and scale, as for general matrices, have no effect on bidiagonal ones
+eigvals(M::Bidiagonal; permute::Bool=true, scale::Bool=true, sortby=eigsortby) = sorteig!(copy(M.dv), sortby)
+function eigvecs(M::Bidiagonal{T}; permute::Bool=true, scale::Bool=true, sortby=eigsortby) where T
     n = length(M.dv)
-    Q = Matrix{T}(undef, n,n)
+    Q = Matrix{float(T)}(undef, n,n)
     blks = [0; findall(iszero, M.ev); n]
-    v = zeros(T, n)
+    v = zeros(float(T), n)
     if M.uplo == 'U'
         for idx_block = 1:length(blks) - 1, i = blks[idx_block] + 1:blks[idx_block + 1] #index of eigenvector
-            fill!(v, zero(T))
-            v[blks[idx_block] + 1] = one(T)
-            for j = blks[idx_block] + 1:i - 1 #Starting from j=i, eigenvector elements will be 0
+            fill!(v, zero(float(T)))
+            v[blks[idx_block] + 1] = one(float(T))
+            for j = blks[idx_block] + 1:i - 1 #Starting from j=i+1, eigenvector elements will be 0
                 v[j+1] = (M.dv[i] - M.dv[j])/M.ev[j] * v[j]
             end
-            c = norm(v)
-            for j = 1:n
-                Q[j, i] = v[j] / c
-            end
+            Q[:, i] = normalize!(v)
         end
     else
         for idx_block = 1:length(blks) - 1, i = blks[idx_block + 1]:-1:blks[idx_block] + 1 #index of eigenvector
-            fill!(v, zero(T))
-            v[blks[idx_block+1]] = one(T)
-            for j = (blks[idx_block+1] - 1):-1:max(1, (i - 1)) #Starting from j=i, eigenvector elements will be 0
+            fill!(v, zero(float(T)))
+            v[blks[idx_block+1]] = one(float(T))
+            for j = (blks[idx_block+1] - 1):-1:i #Starting from j=i-1, eigenvector elements will be 0
                 v[j] = (M.dv[i] - M.dv[j+1])/M.ev[j] * v[j+1]
             end
-            c = norm(v)
-            for j = 1:n
-                Q[j, i] = v[j] / c
-            end
+            Q[:, i] = normalize!(v)
         end
     end
-    Q #Actually Triangular
+    return isnothing(sortby) ? Q : sorteig!(copy(M.dv), Q, sortby)[2]
 end
-eigen(M::Bidiagonal) = Eigen(eigvals(M), eigvecs(M))
+eigen(M::Bidiagonal; permute::Bool=true, scale::Bool=true, sortby=eigsortby) = Eigen(sorteig!(eigvals(M; sortby=nothing), eigvecs(M; sortby=nothing), sortby)...)
 
 Base._sum(A::Bidiagonal, ::Colon) = sum(A.dv) + sum(A.ev)
 function Base._sum(A::Bidiagonal, dims::Integer)

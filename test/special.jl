@@ -12,6 +12,7 @@ const TESTHELPERS = joinpath(TESTDIR, "testhelpers", "testhelpers.jl")
 isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 
 using Main.LinearAlgebraTestHelpers.SizedArrays
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 n= 10 #Size of matrix to test
 Random.seed!(1)
@@ -81,7 +82,7 @@ Random.seed!(1)
     for newtype in [Diagonal, Bidiagonal, SymTridiagonal, UpperTriangular, Matrix]
         @test Matrix(convert(newtype, A)) == Matrix(A)
     end
-    A = UpperTriangular(triu(rand(n,n)))
+    A = UpperTriangular(rand(n, n))
     for newtype in [Diagonal, Bidiagonal, Tridiagonal, SymTridiagonal]
         @test_throws Union{ArgumentError,InexactError} convert(newtype,A)
     end
@@ -203,7 +204,10 @@ end
     offdiag = 1:4
     uniformscalingmats = [UniformScaling(3), UniformScaling(1.0), UniformScaling(3//5), UniformScaling(ComplexF64(1.3, 3.5))]
     mats = Any[Diagonal(diag), Bidiagonal(diag, offdiag, 'U'), Bidiagonal(diag, offdiag, 'L'), Tridiagonal(offdiag, diag, offdiag), SymTridiagonal(diag, offdiag)]
-    for T in [ComplexF64, Int64, Rational{Int64}, Float64]
+    # every pair of these matrices is tested, so each container eltype adds many type
+    # combinations to compile; standard mode keeps Float64 and ComplexF64 next to the
+    # range-backed (Int) matrices
+    for T in [ComplexF64, Float64, (@static COMPREHENSIVE ? (Int64, Rational{Int64}) : ())...]
         push!(mats, Diagonal(Vector{T}(diag)))
         push!(mats, Bidiagonal(Vector{T}(diag), Vector{T}(offdiag), 'U'))
         push!(mats, Bidiagonal(Vector{T}(diag), Vector{T}(offdiag), 'L'))
@@ -480,32 +484,8 @@ end
     end
 end
 
-@testset "Ops on SymTridiagonal ev has the same length as dv" begin
-    x = rand(3)
-    y = rand(3)
-    z = rand(2)
-
-    S = SymTridiagonal(x, y)
-    T = Tridiagonal(z, x, z)
-    Bu = Bidiagonal(x, z, :U)
-    Bl = Bidiagonal(x, z, :L)
-
-    Ms = Matrix(S)
-    Mt = Matrix(T)
-    Mbu = Matrix(Bu)
-    Mbl = Matrix(Bl)
-
-    @test S + T ≈ Ms + Mt
-    @test T + S ≈ Mt + Ms
-    @test S + Bu ≈ Ms + Mbu
-    @test Bu + S ≈ Mbu + Ms
-    @test S + Bl ≈ Ms + Mbl
-    @test Bl + S ≈ Mbl + Ms
-end
-
 @testset "Ensure Strided * (Sym)Tridiagonal is Dense" begin
     x = rand(3)
-    y = rand(3)
     z = rand(2)
 
     l = rand(12, 12)
@@ -514,7 +494,7 @@ end
     M_v = Matrix(v)
     m = rand(3, 3)
 
-    S = SymTridiagonal(x, y)
+    S = SymTridiagonal(x, z)
     T = Tridiagonal(z, x, z)
     M_S = Matrix(S)
     M_T = Matrix(T)
@@ -568,11 +548,9 @@ end
             end
         end
         @testset "to SymTridiagonal" begin
-            for du2 in (similar(du, BigInt), similar(d, BigInt))
-                S = SymTridiagonal(similar(d), du2)
-                copyto!(S, D)
-                @test S == D
-            end
+            S = SymTridiagonal(similar(d), similar(du, BigInt))
+            copyto!(S, D)
+            @test S == D
 
             @testset "mismatched size" begin
                 S = SymTridiagonal(zero(d), zero(du))
@@ -630,16 +608,14 @@ end
             end
         end
         @testset "to SymTridiagonal" begin
-            for du2 in (similar(du, BigInt), similar(d, BigInt))
-                S = SymTridiagonal(similar(d, BigInt), du2)
-                for B in (BL, BU)
-                    copyto!(S, B)
-                    @test S == B
-                end
-                errmsg = "cannot copy a non-symmetric Bidiagonal matrix to a SymTridiagonal"
-                @test_throws errmsg copyto!(S, BUones)
-                @test_throws errmsg copyto!(S, BLones)
+            S = SymTridiagonal(similar(d, BigInt), similar(du, BigInt))
+            for B in (BL, BU)
+                copyto!(S, B)
+                @test S == B
             end
+            errmsg = "cannot copy a non-symmetric Bidiagonal matrix to a SymTridiagonal"
+            @test_throws errmsg copyto!(S, BUones)
+            @test_throws errmsg copyto!(S, BLones)
 
             @testset "mismatched size" begin
                 S = SymTridiagonal(zero(d), zero(du))
@@ -709,46 +685,47 @@ end
     end
 
     @testset "from SymTridiagonal" begin
-        S2 = SymTridiagonal(d, ones(Int,size(d)))
-        for S in (SymTridiagonal(d, du), SymTridiagonal(d, zero(d)))
-            @testset "to Diagonal" begin
-                D = Diagonal(zero(d))
-                @test copyto!(D, S) == Diagonal(d)
+        S2 = SymTridiagonal(d, ones(Int,size(du)))
+        S = SymTridiagonal(d, du)
+
+        @testset "to Diagonal" begin
+            D = Diagonal(zero(d))
+            @test copyto!(D, S) == Diagonal(d)
+            D .= 0
+            errmsg = "cannot copy a SymTridiagonal with a non-zero off-diagonal band to a Diagonal"
+            @test_throws errmsg copyto!(D, S2)
+            @test iszero(D)
+
+            @testset "mismatched size" begin
                 D .= 0
-                errmsg = "cannot copy a SymTridiagonal with a non-zero off-diagonal band to a Diagonal"
-                @test_throws errmsg copyto!(D, S2)
+                copyto!(D, SymTridiagonal(Int[1], Int[]))
+                @test D[1,1] == 1
+                D[1,1] = 0
                 @test iszero(D)
-
-                @testset "mismatched size" begin
-                    D .= 0
-                    copyto!(D, SymTridiagonal(Int[1], Int[]))
-                    @test D[1,1] == 1
-                    D[1,1] = 0
-                    @test iszero(D)
-                end
             end
-            @testset "to Bidiagonal" begin
-                BU = Bidiagonal(zero(d), zero(du), :U)
-                BL = Bidiagonal(zero(d), zero(du), :L)
-                @test copyto!(BU, S) == Bidiagonal(d, du, :U)
-                @test copyto!(BL, S) == Bidiagonal(d, du, :L)
+        end
 
-                BU .= 0
-                BL .= 0
-                errmsg = "cannot copy a SymTridiagonal with a non-zero off-diagonal band to a Bidiagonal"
-                @test_throws errmsg copyto!(BU, S2)
-                @test iszero(BU)
-                @test_throws errmsg copyto!(BL, S2)
-                @test iszero(BL)
+        @testset "to Bidiagonal" begin
+            BU = Bidiagonal(zero(d), zero(du), :U)
+            BL = Bidiagonal(zero(d), zero(du), :L)
+            @test copyto!(BU, S) == Bidiagonal(d, du, :U)
+            @test copyto!(BL, S) == Bidiagonal(d, du, :L)
 
-                @testset "mismatched size" begin
-                    for B in (BU, BL)
-                        B .= 0
-                        copyto!(B, SymTridiagonal(Int[1], Int[]))
-                        @test B[1,1] == 1
-                        B[1,1] = 0
-                        @test iszero(B)
-                    end
+            BU .= 0
+            BL .= 0
+            errmsg = "cannot copy a SymTridiagonal with a non-zero off-diagonal band to a Bidiagonal"
+            @test_throws errmsg copyto!(BU, S2)
+            @test iszero(BU)
+            @test_throws errmsg copyto!(BL, S2)
+            @test iszero(BL)
+
+            @testset "mismatched size" begin
+                for B in (BU, BL)
+                    B .= 0
+                    copyto!(B, SymTridiagonal(Int[1], Int[]))
+                    @test B[1,1] == 1
+                    B[1,1] = 0
+                    @test iszero(B)
                 end
             end
         end
@@ -772,6 +749,63 @@ end
         @test c == CartesianIndex(2, 3)
         @test BandIndex(c) == b
     end
+end
+
+# an array that only accepts `Int32` indices, to check that wrappers do not promote them
+struct Int32Indexed{T,N} <: AbstractArray{T,N}
+    data::Array{T,N}
+end
+Base.size(A::Int32Indexed) = size(A.data)
+Base.getindex(A::Int32Indexed{<:Any,N}, I::Vararg{Int32,N}) where {N} = A.data[I...]
+Base.setindex!(A::Int32Indexed{<:Any,N}, x, I::Vararg{Int32,N}) where {N} = (A.data[I...] = x; A)
+
+@testset "indexing with non-Int integers" begin
+    A = reshape(1:16, 4, 4) .+ 0.0
+    v = [1.0:4;]
+    for M in (Diagonal(v), Bidiagonal(v, v[1:3], :U), Bidiagonal(v, v[1:3], :L),
+                Tridiagonal(v[1:3], v, v[2:4]), SymTridiagonal(v, v[1:3]),
+                Symmetric(A), Hermitian(A), UpperTriangular(A), LowerTriangular(A),
+                UnitUpperTriangular(A), UnitLowerTriangular(A), UpperHessenberg(A),
+                adjoint(A), transpose(A))
+        MM = Matrix(M)
+        for i in Int32(1):Int32(4), j in Int16(1):Int16(4)
+            @test (@inferred M[i, j]) == MM[i, j]
+            @test isassigned(M, i, j)
+            # unsigned indices are converted by Base
+            @test M[UInt8(i), UInt8(j)] == MM[i, j]
+        end
+        @test_throws BoundsError M[Int32(0), Int32(1)]
+        @test_throws "invalid index" M[true, true]
+        @test_throws "invalid index" M[2, true]
+    end
+    @test (@inferred v'[Int32(2)]) == v[2]
+    @test v'[:, Int32[1, 3]] == v'[:, [1, 3]]
+    D = Diagonal(copy(v))
+    D[Int32(2), Int32(2)] = 5
+    @test D[2, 2] == 5
+    vt = transpose(copy(v))
+    vt[Int32(3)] = 7
+    @test vt[3] == 7
+    Q = qr(A).Q
+    MQ = Matrix(Q)
+    @test Q[Int32(2), Int32(3)] ≈ MQ[2, 3]
+    @test Q[:, Int32(2)] ≈ MQ[:, 2]
+    @test Q[Int32[1, 2], Int32[2, 3]] ≈ MQ[1:2, 2:3]
+    # the index type is preserved when indexing into the parent arrays
+    for mk in (W -> Diagonal(W(v)), W -> Bidiagonal(W(v), W(v[1:3]), :U),
+                W -> Bidiagonal(W(v), W(v[1:3]), :L), W -> Tridiagonal(W(v[1:3]), W(v), W(v[2:4])),
+                W -> SymTridiagonal(W(v), W(v[1:3])), W -> Symmetric(W(A)), W -> Hermitian(W(A)),
+                W -> UpperTriangular(W(A)), W -> UnitLowerTriangular(W(A)),
+                W -> UpperHessenberg(W(A)), W -> adjoint(W(A)))
+        M, MM = mk(Int32Indexed), Matrix(mk(identity))
+        for i in Int32(1):Int32(4), j in Int32(1):Int32(4)
+            @test M[i, j] == MM[i, j]
+        end
+    end
+    vi = transpose(Int32Indexed(copy(v)))
+    @test vi[Int32(3)] == v[3]
+    vi[Int32(3)] = 9
+    @test vi[Int32(3)] == 9
 end
 
 @testset "Partly filled Hermitian and Diagonal algebra" begin
@@ -833,13 +867,13 @@ end
         BU = Bidiagonal(d, z, :U)
         BL = Bidiagonal(d, z, :L)
         T = Tridiagonal(z, d, z)
-        for ev in (fill(zero(m),3), fill(zero(m),4))
-            SD = SymTridiagonal(fill(m,4), ev)
-            @test SD == D == SD
-            @test SD == BU == SD
-            @test SD == BL == SD
-            @test SD == T == SD
-        end
+        ev = fill(zero(m),3)
+
+        SD = SymTridiagonal(fill(m,4), ev)
+        @test SD == D == SD
+        @test SD == BU == SD
+        @test SD == BL == SD
+        @test SD == T == SD
     end
 end
 
@@ -865,6 +899,23 @@ end
     ST = SymTridiagonal(dv, ev)
     LinearAlgebra.fillstored!(ST, 2)
     @test ST == diagm(-1=>fill(2, length(ev)), 0=>fill(2, length(dv)), 1=>fill(2, length(ev)))
+end
+
+@testset "opnorm of banded matrices with an invalid p" begin
+    for A in (Bidiagonal([1.0, 2], [3.0], :U), Tridiagonal([1.0], [1.0, 2], [3.0]), SymTridiagonal([1.0, 2], [3.0]))
+        @test_throws ArgumentError opnorm(A, 3)
+    end
+end
+
+@testset "accumulators over structured matrices" begin
+    D = Diagonal(rand(1:5, 3))
+    T = Tridiagonal(rand(1:5, 3), rand(1:5, 4), rand(1:5, 3))
+    for (A, M) in ((D, Matrix(D)), (T, Matrix(T)))
+        @test cumsum(A; dims=1) == cumsum(M; dims=1)
+        @test cumsum(A; dims=2) == cumsum(M; dims=2)
+        @test cumprod(A; dims=1) == cumprod(M; dims=1)
+        @test cumprod(A; dims=2) == cumprod(M; dims=2)
+    end
 end
 
 end # module TestSpecial

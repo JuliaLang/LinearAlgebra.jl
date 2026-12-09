@@ -16,6 +16,8 @@ using Main.LinearAlgebraTestHelpers.InfiniteArrays
 using Main.LinearAlgebraTestHelpers.FillArrays
 using Main.LinearAlgebraTestHelpers.SizedArrays
 using Main.LinearAlgebraTestHelpers.ImmutableArrays
+using Main.LinearAlgebraTestHelpers.Quaternions
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 const n=12 # Size of matrix problem to test
 Random.seed!(1)
@@ -31,7 +33,8 @@ LinearAlgebra.ishermitian(N::NotDiagonal) = ishermitian(N.a)
 LinearAlgebra.istriu(N::NotDiagonal) = istriu(N.a)
 LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
 
-@testset for relty in (Float32, Float64, BigFloat), elty in (relty, Complex{relty})
+@testset for (relty, elty) in ((Float64, Float64), (Float64, ComplexF64), (BigFloat, BigFloat),
+        (@static COMPREHENSIVE ? ((Float32, Float32), (Float32, ComplexF32), (BigFloat, Complex{BigFloat})) : ())...)
     dd=convert(Vector{elty}, randn(n))
     vv=convert(Vector{elty}, randn(n))
     UU=convert(Matrix{elty}, randn(n,n))
@@ -234,7 +237,7 @@ LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
             @test Array(D*a) ≈ DM*a
             @test Array(D/a) ≈ DM/a
             if elty <: Real
-                @test convert(Array, abs.(D)^a) ≈ abs.(DM)^a
+                @test convert(Array, abs.(D)^a) ≈ Matrix(abs.(DM))^a
             else
                 @test convert(Array, D^a) ≈ DM^a rtol=max(eps(relty), 1e-15) # TODO: improve precision
             end
@@ -259,6 +262,9 @@ LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
         @test D*transpose(D2) ≈ M*transpose(DM2)
         @test D2*transpose(D) ≈ DM2*transpose(M)
         @test D2*D' ≈ DM2*M'
+        v = randn(5)
+        @test v / Diagonal(fill(2, 1)) ≈ v / 2
+        @test_throws DimensionMismatch ones(2) / Diagonal(ones(2))
 
         #division of two Diagonals
         @test D/D2 ≈ Diagonal(D.diag./D2.diag)
@@ -271,10 +277,11 @@ LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
 
         # HermOrSym
         A     = rand(elty, n, n)
-        Asym  = Symmetric(A + transpose(A), :U)
-        Aherm = Hermitian(A + adjoint(A), :U)
-        Msym = Array(Asym)
-        Mherm = Array(Aherm)
+        Msym  = A + transpose(A)
+        Mherm = A + adjoint(A)
+        # parents with entries of `A` where the wrappers ignore them
+        Asym  = Symmetric(Msym + tril(A, -1), :U)
+        Aherm = Hermitian(Mherm + tril(A, -1) + Diagonal(diag(A - A')), :U)
         for op in (+, -)
             @test op(Asym, D) isa Symmetric
             @test convert(Array, op(Asym, D)) ≈ Array(Symmetric(op(Msym, M)))
@@ -289,7 +296,6 @@ LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
                 @test convert(Array, op(Dr, Aherm)) ≈ Array(Hermitian(op(Mr, Mherm)))
             end
         end
-        Msym = Array(Asym)
         @test convert(Array, D*transpose(Asym)) ≈ M * convert(Array, transpose(Msym))
         @test convert(Array, D*adjoint(Asym)) ≈ M * convert(Array, adjoint(Asym))
         @test convert(Array, D*transpose(Aherm)) ≈ M * convert(Array, transpose(Aherm))
@@ -413,7 +419,7 @@ LinearAlgebra.istril(N::NotDiagonal) = istril(N.a)
     @test factorize(D) == D
 
     @testset "Eigensystem" begin
-        eigD = eigen(D)
+        eigD = eigen(D, sortby=nothing)
         @test Diagonal(eigD.values) == D
         @test eigD.vectors == Matrix(I, size(D))
         eigsortD = eigen(D, sortby=LinearAlgebra.eigsortby)
@@ -552,19 +558,17 @@ Base.size(x::SimpleVector) = size(x.vec)
     BL = Bidiagonal(repr(randn(10)), repr(randn(9)), :L)
     BU = Bidiagonal(repr(randn(10)), repr(randn(9)), :U)
     C = SymTridiagonal(repr(randn(10)), repr(randn(9)))
-    Cl = SymTridiagonal(repr(randn(10)), repr(randn(10)))
     D = Tridiagonal(repr(randn(9)), repr(randn(10)), repr(randn(9)))
     @test kron(A, BL)::Bidiagonal == kron(M, Array(BL))
     @test kron(A, BU)::Bidiagonal == kron(M, Array(BU))
     @test kron(A, C)::SymTridiagonal == kron(M, Array(C))
-    @test kron(A, Cl)::SymTridiagonal == kron(M, Array(Cl))
     @test kron(A, D)::Tridiagonal == kron(M, Array(D))
 end
 
 @testset "svdvals and eigvals (#11120/#11247)" begin
     D = Diagonal(Matrix{Float64}[randn(3,3), randn(2,2)])
     @test sort([svdvals(D)...;], rev = true) ≈ svdvals([D.diag[1] zeros(3,2); zeros(2,3) D.diag[2]])
-    @test sort([eigvals(D)...;], by=LinearAlgebra.eigsortby) ≈ eigvals([D.diag[1] zeros(3,2); zeros(2,3) D.diag[2]])
+    @test eigvals(D, sortby=LinearAlgebra.eigsortby) ≈ eigvals([D.diag[1] zeros(3,2); zeros(2,3) D.diag[2]])
 end
 
 @testset "eigvals should return a copy of the diagonal" begin
@@ -572,6 +576,13 @@ end
     lam = eigvals(D)
     D[3,3] = 4 # should not affect lam
     @test lam == [1, 2, 3]
+end
+
+@testset "issue #1875" begin
+    D = Diagonal(Int8[-128, 3, 0])
+    @test svdvals(D) == [128, 3, 0]
+    @test svd(D).S == [128, 3, 0]
+    @test rank(D) == 2
 end
 
 @testset "eigmin (#27847)" begin
@@ -676,7 +687,7 @@ end
             return randn(type, sz...)
         end
     end
-    types = (Float64, Int, ComplexF64)
+    types = (Float64, ComplexF64, (@static COMPREHENSIVE ? (Int,) : ())...)
     for ta in types
         D = Diagonal(_randomarray(ta, Val(1)))
         M = Matrix(D)
@@ -687,36 +698,38 @@ end
             for (T, rtype) in zip(Tmats, restypes)
                 adjtype = (rtype == LowerTriangular) ? UpperTriangular : LowerTriangular
 
-                # Triangular * Diagonal
-                R = T * D
                 TA = Array(T)
-                @test R ≈ TA * M
-                @test isa(R, rtype)
+                # Triangular mul/div Diagonal
+                R = T * D
+                @test R::rtype ≈ TA * M
+                R = T \ D
+                @test R::rtype ≈ TA \ M
+                R = T / D
+                @test R::rtype ≈ TA / M
 
-                # Diagonal * Triangular
+                # Diagonal mul/rdiv Triangular
                 R = D * T
-                @test R ≈ M * TA
-                @test isa(R, rtype)
+                @test R::rtype ≈ M * TA
+                R = D / T
+                @test R::rtype ≈ M / TA
+                R = D \ T
+                @test R::rtype ≈ M \ TA
 
                 # Adjoint of Triangular * Diagonal
                 R = T' * D
-                @test R ≈ TA' * M
-                @test isa(R, adjtype)
+                @test R::adjtype ≈ TA' * M
 
                 # Diagonal * Adjoint of Triangular
                 R = D * T'
-                @test R ≈ M * TA'
-                @test isa(R, adjtype)
+                @test R::adjtype ≈ M * TA'
 
                 # Transpose of Triangular * Diagonal
                 R = transpose(T) * D
-                @test R ≈ transpose(TA) * M
-                @test isa(R, adjtype)
+                @test R::adjtype ≈ transpose(TA) * M
 
                 # Diagonal * Transpose of Triangular
                 R = D * transpose(T)
-                @test R ≈ M * transpose(TA)
-                @test isa(R, adjtype)
+                @test R::adjtype ≈ M * transpose(TA)
             end
         end
     end
@@ -853,7 +866,7 @@ end
 @testset "Eigensystem for block diagonal (issue #30681)" begin
     I2 = Matrix(I, 2,2)
     D = Diagonal([2.0*I2, 3.0*I2])
-    eigD = eigen(D)
+    eigD = eigen(D; sortby=LinearAlgebra.eigsortby)
     evals = [ 2.0, 2.0, 3.0, 3.0 ]
     evecs = [ [[ 1.0, 0.0 ]]  [[ 0.0, 1.0 ]]  [[ 0.0, 0.0 ]]  [[ 0.0, 0.0 ]];
               [[ 0.0, 0.0 ]]  [[ 0.0, 0.0 ]]  [[ 1.0, 0.0 ]]  [[ 0.0, 1.0 ]] ]
@@ -863,7 +876,7 @@ end
 
     I3 = Matrix(I, 3,3)
     D = Diagonal([[0.0 -1.0; 1.0 0.0], 2.0*I3])
-    eigD = eigen(D)
+    eigD = eigen(D; sortby=LinearAlgebra.eigsortby)
     evals = [ -1.0im, 1.0im, 2.0, 2.0, 2.0 ]
     evecs = [ [[ 1/sqrt(2)+0im, 1/sqrt(2)*im ]]  [[ 1/sqrt(2)+0im, -1/sqrt(2)*im ]]  [[ 0.0, 0.0 ]]       [[ 0.0, 0.0 ]]      [[ 0.0, 0.0]];
               [[ 0.0, 0.0, 0.0 ]]                [[ 0.0, 0.0, 0.0 ]]                 [[ 1.0, 0.0, 0.0 ]]  [[ 0.0, 1.0, 0.0 ]] [[ 0.0, 0.0, 1.0]] ]
@@ -988,7 +1001,9 @@ end
     D = Diagonal(1:4)
     A = OffsetArray(rand(4,4), 2, 2)
     @test_throws ArgumentError D * A
+    @test_throws ArgumentError lmul!(D, A)
     @test_throws ArgumentError A * D
+    @test_throws ArgumentError rmul!(A, D)
     @test_throws ArgumentError mul!(similar(A, size(A)), A, D)
     @test_throws ArgumentError mul!(similar(A, size(A)), D, A)
 end
@@ -1007,8 +1022,8 @@ end
 end
 
 @testset "(Sym)Tridiagonal division by Diagonal" begin
-    for K in (5, 1), elty in (Float64, ComplexF32), overlength in (1, 0)
-        S = SymTridiagonal(randn(elty, K), randn(elty, K-overlength))
+    for K in (5, 1), elty in (Float64, ComplexF32)
+        S = SymTridiagonal(randn(elty, K), randn(elty, K-1))
         T = Tridiagonal(randn(elty, K-1), randn(elty, K), randn(elty, K-1))
         D = Diagonal(randn(elty, K))
         D0 = Diagonal(zeros(elty, K))
@@ -1031,8 +1046,8 @@ end
     @test (T / D)::Tridiagonal{Float64} == T
     # matrix eltype case
     K = 5
-    for elty in (Float64, ComplexF32), overlength in (1, 0)
-        S = SymTridiagonal([rand(elty, 2, 2) for _ in 1:K], [rand(elty, 2, 2) for _ in 1:K-overlength])
+    for elty in (Float64, ComplexF32)
+        S = SymTridiagonal([rand(elty, 2, 2) for _ in 1:K], [rand(elty, 2, 2) for _ in 1:K-1])
         T = Tridiagonal([rand(elty, 2, 2) for _ in 1:K-1], [rand(elty, 2, 2) for _ in 1:K], [rand(elty, 2, 2) for _ in 1:K-1])
         D = Diagonal(randn(elty, K))
         SM = fill(zeros(elty, 2, 2), K, K)
@@ -1065,9 +1080,11 @@ end
 
 @testset "eigenvalue sorting" begin
     D = Diagonal([0.4, 0.2, -1.3])
-    @test eigvals(D) == eigen(D).values == [0.4, 0.2, -1.3] # not sorted by default
+    @test eigvals(D) == eigen(D).values == [-1.3, 0.2, 0.4] #sorted by default
+    @test eigvals(D; sortby=nothing) == eigen(D; sortby=nothing).values == [0.4, 0.2, -1.3]
+    @test eigvals(D; sortby=LinearAlgebra.eigsortby) == [-1.3, 0.2, 0.4] # sortby keyword supported for eigvals(::Diagonal)
     @test eigvals(Matrix(D)) == eigen(Matrix(D)).values == [-1.3, 0.2, 0.4] # sorted even if diagonal special case is detected
-    E = eigen(D, sortby=abs) # sortby keyword supported for eigen(::Diagonal)
+    E = eigen(D; sortby=abs) # sortby keyword supported for eigen(::Diagonal)
     @test E.values == [0.2, 0.4, -1.3]
     @test E.vectors == [0 1 0; 1 0 0; 0 0 1]
 end
@@ -1224,14 +1241,26 @@ end
     outTri = similar(TriA)
     out = similar(A)
     # 2 args
-    @testset for fun in (*, rmul!, rdiv!, /)
+    @testset for fun in (*, /)
         @test fun(copy(TriA), D)::Tri == fun(Matrix(TriA), D)
         @test fun(copy(UTriA), D)::Tri == fun(Matrix(UTriA), D)
     end
-    @testset for fun in (*, lmul!, ldiv!, \)
+    @testset for fun in (rmul!, rdiv!)
+        @test fun(copy(TriA), D)::Tri == fun(Matrix(TriA), D)
+        @test_throws ArgumentError fun(copy(UTriA), D) # issue #1600
+    end
+    @testset for fun in (*, \)
         @test fun(D, copy(TriA))::Tri == fun(D, Matrix(TriA))
         @test fun(D, copy(UTriA))::Tri == fun(D, Matrix(UTriA))
     end
+    @testset for fun in (lmul!, ldiv!)
+        @test fun(D, copy(TriA))::Tri == fun(D, Matrix(TriA))
+        @test_throws ArgumentError fun(D, copy(UTriA)) # issue #1600
+    end
+    @views TriA2 = Tri(copy(A)[[1, 2, 3, 4], [1, 2, 3, 4]]) #non-strided matrix
+    @test rmul!(TriA2, D) == rmul!(Matrix(TriA), D)
+    @views TriA2 = Tri(copy(A)[[1, 2, 3, 4], [1, 2, 3, 4]])
+    @test lmul!(D, TriA2) == lmul!(D, Matrix(TriA))
     # 3 args
     @test outTri === ldiv!(outTri, D, TriA)::Tri == ldiv!(out, D, Matrix(TriA))
     @test outTri === ldiv!(outTri, D, UTriA)::Tri == ldiv!(out, D, Matrix(UTriA))
@@ -1409,7 +1438,7 @@ end
 
     # AbstractArray out
     c = fill(0, 4, 4)
-    kron!(c, b, a) 
+    kron!(c, b, a)
     @test c == diagm([3, 6, 4, 8])
     @test c == kron!(fill(0, 4, 4), Matrix(b), Matrix(a)) # against dense kron!
     c = Matrix{Float64}(undef, 4, 4)
@@ -1461,6 +1490,9 @@ end
     @test lmul!(0.2, copy(D)) ≈ lmul!(0.2, Array(D))
     @test_throws ArgumentError rmul!(D, NaN)
     @test_throws ArgumentError lmul!(NaN, D)
+    msg = "cannot set index (2, 1) off the diagonal band to a nonzero value (NaN)"
+    @test_throws msg rmul!(D, NaN)
+    @test_throws msg lmul!(NaN, D)
     D = Diagonal(rand(1))
     @test all(isnan, rmul!(copy(D), NaN))
     @test all(isnan, lmul!(NaN, copy(D)))
@@ -1515,6 +1547,15 @@ end
     @test opnorm(D, 1) == opnorm(A, 1)
     @test opnorm(D, 2) ≈ opnorm(A, 2)
     @test opnorm(D, Inf) == opnorm(A, Inf)
+
+    @testset "empty" for T in (Float64, ComplexF64)
+        D = Diagonal(T[])
+        for p in (1, 2, Inf)
+            @test opnorm(D, p) === opnorm(Matrix(D), p)
+            @test cond(D, p) === cond(Matrix(D), p)
+        end
+        @test_throws ArgumentError opnorm(D, 3)
+    end
 end
 
 @testset "issymmetric with NaN" begin
@@ -1593,6 +1634,134 @@ end
         test_isapprox_and_type(norm(D, -Inf), norm(A, -Inf))
         test_isapprox_and_type(norm(D, 0), norm(A, 0))
     end
+end
+
+@testset "tr and det of empty Diagonal (issue #1707)" begin
+    for T in (Int, Float32, ComplexF64, BigInt)
+        D = Diagonal(T[])
+        @test @inferred(tr(D)) == zero(T)
+        @test @inferred(det(D)) == one(T)
+        @test typeof(tr(D)) == typeof(tr(Diagonal(T[1]))) == T
+        @test typeof(det(D)) == typeof(det(Diagonal(T[1]))) == LinearAlgebra._dettype(T)
+    end
+    @test tr(Diagonal(Number[])) == 0
+    @test det(Diagonal(Number[])) == 1
+    # block-diagonal: result type matches the nonempty case
+    for B in (Matrix{Int}, Matrix{Float32}, Matrix{BigInt})
+        E = Diagonal(B[])
+        N = Diagonal([B(I, 2, 2), B(I, 2, 2)])
+        @test @inferred(tr(E)) == 0
+        @test @inferred(det(E)) == 1
+        @test typeof(tr(E)) == typeof(tr(N))
+        @test typeof(det(E)) == typeof(det(N))
+    end
+end
+
+@testset "products of Diagonal with transposed non-commutative matrices (issue #1750)" begin
+    i, j, k = Quaternion(0.0,1,0,0), Quaternion(0.0,0,1,0), Quaternion(0.0,0,0,1)
+    M = [i j; zero(i) k]
+    A = view(M, [1, 2], :)
+    D = Diagonal([j, k])
+    for op in (transpose, adjoint)
+        @test op(A) * D == Matrix(op(A)) * D
+        @test D * op(A) == D * Matrix(op(A))
+        @test rmul!(op(copy(M)), D) == Matrix(op(M)) * D
+        @test lmul!(D, op(copy(M))) == D * Matrix(op(M))
+    end
+end
+
+@testset "Diagonal corner cases" begin
+    # 1x1 matrices have no off-diagonal zeros
+    @test minimum(Diagonal([3])) == 3
+    @test maximum(Diagonal([-3])) == -3
+    @test minimum(Diagonal([3, 4])) == 0 && maximum(Diagonal([-3, -4])) == 0
+    @test_throws ArgumentError opnorm(Diagonal([1.0, 2, 3]), 3)
+end
+
+@testset "Diagonal and tridiagonal division size checks" begin
+    D = Diagonal([1.0, 2, 3])
+    S = Tridiagonal([1.0, 2], [3.0, 4, 5], [6.0, 7])
+    @test_throws DimensionMismatch ldiv!(similar(S), Diagonal([1.0, 2]), S)
+    @test_throws DimensionMismatch ldiv!(Tridiagonal(zeros(1), zeros(2), zeros(1)), D, S)
+    @test_throws DimensionMismatch LinearAlgebra._rdiv!(similar(S), S, Diagonal([1.0, 2]))
+    @test_throws DimensionMismatch LinearAlgebra._rdiv!(Tridiagonal(zeros(1), zeros(2), zeros(1)), S, D)
+end
+
+@testset "kron! of Diagonal with matrix entries into a dense matrix" begin
+    # the entries have no zero, so the off-diagonal blocks are computed explicitly
+    A = Diagonal([[1 2; 3 4], [5 6; 7 8]])
+    B = Diagonal([[1 0; 0 2], [0 1; 1 0]])
+    C = Matrix{Matrix{Int}}(undef, 4, 4)
+    @test kron!(C, A, B) === C
+    @test C == kron(A, B)
+    @test C[1, 1] == [1 4; 3 8] && C[1, 2] == zeros(Int, 2, 2)
+end
+
+@testset "nullspace" begin
+    for T in (Float16, Float32, Float64, ComplexF64, Int, BigFloat)
+        for d in ([1, 0, 2, 0, 0, 3], [0, 0, 0], [1, 2, 3], [0], [5], [1e-20, 1, 0, -2])
+            D = Diagonal(convert(Vector{T}, T <: Integer ? round.(Int, d) : d))
+            N = @inferred nullspace(D)
+            # the generic path through the SVD, which nullspace(D) used before
+            Ns = nullspace(svd(D))
+            @test N isa Matrix{eltype(Ns)}
+            @test size(N) == size(Ns)
+            @test N * N' ≈ Ns * Ns'
+            @test norm(D * N) ≤ 10 * eps(real(float(one(T)))) * max(1, opnorm(D))
+            @test N' * N ≈ I
+            # tolerances
+            for kw in ((atol = 1.5,), (rtol = 0.5,), (atol = 0.5, rtol = 0.1))
+                Nk = nullspace(D; kw...)
+                Nks = nullspace(svd(D); kw...)
+                @test size(Nk) == size(Nks)
+                @test Nk * Nk' ≈ Nks * Nks'
+            end
+        end
+    end
+    for T in (Float16, Float64, ComplexF32, Int)
+        @test @inferred(nullspace(Diagonal(T[]))) isa Matrix{eltype(svd(Diagonal(T[1])).Vt)}
+        @test size(nullspace(Diagonal(T[]))) == (0, 0)
+    end
+    @test nullspace(Diagonal([1.0, 0.0, 2.0, 0.0])) == [0 0; 1 0; 0 0; 0 1]
+    # only the result is allocated, not the n×n matrices of the SVD
+    D = Diagonal([isodd(i) ? 0.0 : 1.0 + i for i in 1:200])
+    nullspace(D)
+    @test (@allocated nullspace(D)) < 2 * sizeof(Float64) * 200 * 100
+end
+
+@testset "Diagonal eigen and cholesky errors" begin
+    @test_throws ArgumentError eigen(Diagonal([[1.0 NaN; 0 1], [1.0 0; 0 1]]))
+    @test_throws ArgumentError eigen(Diagonal([1.0, Inf]), Diagonal([1.0, 2]))
+    @test_throws ArgumentError eigen(Diagonal([1.0, 2]), Diagonal([1.0, 0]))
+    @test_throws ArgumentError eigen([1.0 2; 3 4], Diagonal([1.0, 0]))
+    D = Diagonal([1.0+im, 2])
+    @test_throws PosDefException cholesky(D, RowMaximum())
+    @test !issuccess(cholesky(D, RowMaximum(); check = false))
+end
+
+@testset "dataids and unaliascopy" begin
+    M = rand(4, 4)
+    D = Diagonal(view(M, :, 2))
+    @test Base.mightalias(M, D)
+    @test !Base.mightalias(M, Diagonal(M[:, 2]))
+    U = Base.unaliascopy(D)
+    @test U isa typeof(D) && U == D && !Base.mightalias(M, U)
+    # copying and broadcasting into the memory backing the source
+    M0 = copy(M)
+    copyto!(M, Diagonal(view(M, :, 2)))
+    @test M == Diagonal(M0[:, 2])
+    M = rand(4, 4); M0 = copy(M)
+    M .= Diagonal(view(M, :, 1)) .+ M
+    @test M ≈ Diagonal(M0[:, 1]) .+ M0
+end
+
+@testset "det of integer matrices (#1895)" begin
+    D = Diagonal([typemax(Int), typemax(Int)])
+    @test det(D) == det(float(D))
+    @test_throws OverflowError det(Rational.(D))
+    BD = BigInt.(D)
+    @test isa(det(BD), BigInt)
+    @test det(BD) == det(Matrix(BD))
 end
 
 end # module TestDiagonal

@@ -43,6 +43,15 @@ end
 
 chklapackerror_positive(ret, f...) = throw(LAPACKException(ret))
 
+# For routines that don't check their input for Infs: these often propagate to the result, but
+# if the routine fails instead, they are the likely cause. NaNs are rejected before the call.
+function chklapackerror(ret::BlasInt, inputhasinf::Bool)
+    if ret != 0 && inputhasinf
+        throw(ArgumentError("matrix contains Infs"))
+    end
+    chklapackerror(ret)
+end
+
 function chknonsingular(ret::BlasInt)
     if ret > 0
         throw(SingularException(ret))
@@ -80,6 +89,13 @@ function chktrans(trans::AbstractChar)
     trans
 end
 
+"Check that the array `C` to be overwritten does not share memory with the reflectors `A` or their scalar factors `tau`"
+function chknoalias(C, A, tau)
+    if Base.mightalias(C, A) || Base.mightalias(C, tau)
+        throw(ArgumentError("C must not share memory with the reflectors or their scalar factors"))
+    end
+end
+
 "Check that left/right hand side multiply is correctly specified"
 function chkside(side::AbstractChar)
     if !(side == 'L' || side == 'R')
@@ -99,14 +115,24 @@ end
 subsetrows(X::AbstractVector, Y::AbstractArray, k) = Y[1:k]
 subsetrows(X::AbstractMatrix, Y::AbstractArray, k) = Y[1:k, :]
 
-function chkfinite(A::AbstractMatrix)
-    for a in A
-        if !isfinite(a)
-            throw(ArgumentError("matrix contains Infs or NaNs"))
-        end
+function chkfinite(A::AbstractVecOrMat)
+    if !mapreduce(isfinite, &, A; init = true)
+        throw(ArgumentError("matrix contains Infs or NaNs"))
     end
     return true
 end
+
+# for routines that may hang or return wrong results for NaNs, but not for Infs
+function chknan(A::AbstractVecOrMat)
+    # mapreduce instead of any, which doesn't vectorize because of its early exit
+    if mapreduce(isnan, |, A; init = false)
+        throw(ArgumentError("matrix contains NaNs"))
+    end
+    return true
+end
+
+# for checking the input after a routine failed, see chklapackerror(ret, inputhasinf)
+_hasinf(A::AbstractVecOrMat) = mapreduce(isinf, |, A; init = false)
 
 function chkuplofinite(A::AbstractMatrix, uplo::AbstractChar)
     require_one_based_indexing(A)
@@ -910,6 +936,7 @@ for (tzrzf, ormrz, elty) in
             chktrans(trans)
             chkside(side)
             chkstride1(A, tau, C)
+            chknoalias(C, A, tau)
             m, n = size(C)
             k = length(tau)
             l = size(A, 2) - size(A, 1)
@@ -1184,7 +1211,7 @@ for (gesvx, elty) in
                Ptr{$elty}, Ptr{BlasInt}, Ref{BlasInt}, Clong, Clong, Clong),
               fact, trans, n, nrhs, A, lda, AF, ldaf, ipiv, equed, R, C, B,
               ldb, X, n, rcond, ferr, berr, work, iwork, info, 1, 1, 1)
-            chklapackerror(info[])
+            chkargsok(info[])
             if info[] == n + 1
                 @warn "Matrix is singular to working precision"
             else
@@ -1256,7 +1283,7 @@ for (gesvx, elty, relty) in
                Ptr{$elty}, Ptr{$relty}, Ref{BlasInt}, Clong, Clong, Clong),
               fact, trans, n, nrhs, A, lda, AF, ldaf, ipiv, equed, R, C, B,
               ldb, X, n, rcond, ferr, berr, work, rwork, info, 1, 1, 1)
-            chklapackerror(info[])
+            chkargsok(info[])
             if info[] == n + 1
                 @warn "Matrix is singular to working precision"
             else
@@ -1317,6 +1344,12 @@ The no-equilibration, no-transpose simplification of `gesvx!`.
 """
 gesvx!(A::AbstractMatrix, B::AbstractVecOrMat)
 
+function _chk_lwork(work::AbstractVector, lwork::Integer)
+    if lwork == -1 ? isempty(work) : length(work) < lwork
+        throw(DimensionMismatch(lazy"work has length $(length(work)), but lwork is $lwork"))
+    end
+end
+
 for (gelsd, gelsy, elty) in
     ((:dgelsd_,:dgelsy_,:Float64),
      (:sgelsd_,:sgelsy_,:Float32))
@@ -1330,38 +1363,49 @@ for (gelsd, gelsy, elty) in
         # *     .. Array Arguments ..
         #       INTEGER            IWORK( * )
         #       DOUBLE PRECISION   A( LDA, * ), B( LDB, * ), S( * ), WORK( * )
+        function gelsd!(A::AbstractMatrix{$elty}, B::AbstractVecOrMat{$elty}, s::AbstractVector{$elty},
+                        rcond::Real, work::AbstractVector{$elty}, lwork::Integer,
+                        iwork::AbstractVector{BlasInt})
+            require_one_based_indexing(A, B, s, work, iwork)
+            chkstride1(A, B, s, work, iwork)
+            m, n = size(A)
+            if length(s) < min(m, n)
+                throw(DimensionMismatch(lazy"s has length $(length(s)), but needs at least $(min(m, n))"))
+            end
+            _chk_lwork(work, lwork)
+            isempty(iwork) && throw(DimensionMismatch("iwork must not be empty"))
+            rnk  = Ref{BlasInt}()
+            info = Ref{BlasInt}()
+            ccall((@blasfunc($gelsd), libblastrampoline), Cvoid,
+                  (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt},
+                   Ptr{$elty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
+                   Ptr{$elty}, Ref{$elty}, Ref{BlasInt}, Ptr{$elty},
+                   Ref{BlasInt}, Ptr{BlasInt}, Ptr{BlasInt}),
+                  m, n, size(B,2),
+                  A, max(1,stride(A,2)), B, max(1,stride(B,2)),
+                  s, $elty(rcond), rnk, work,
+                  lwork, iwork, info)
+            chklapackerror(info[])
+            B, rnk[]
+        end
         function gelsd!(A::AbstractMatrix{$elty}, B::AbstractVecOrMat{$elty}, rcond::Real=-one($elty))
             require_one_based_indexing(A, B)
-            chkstride1(A, B)
+            chkstride1(A)
             m, n  = size(A)
             if size(B, 1) != m
                 throw(DimensionMismatch(lazy"B has leading dimension $(size(B,1)) but needs $m"))
             end
-            newB = [B; zeros($elty, max(0, n - size(B, 1)), size(B, 2))]
+            newB  = [B; zeros($elty, max(0, n - size(B, 1)), size(B, 2))]
             s     = similar(A, $elty, min(m, n))
-            rnk   = Ref{BlasInt}()
-            info  = Ref{BlasInt}()
             work  = Vector{$elty}(undef, 1)
-            lwork = BlasInt(-1)
             iwork = Vector{BlasInt}(undef, 1)
-            for i = 1:2  # first call returns lwork as work[1] and iwork length as iwork[1]
-                ccall((@blasfunc($gelsd), libblastrampoline), Cvoid,
-                      (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt},
-                       Ptr{$elty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
-                       Ptr{$elty}, Ref{$elty}, Ref{BlasInt}, Ptr{$elty},
-                       Ref{BlasInt}, Ptr{BlasInt}, Ptr{BlasInt}),
-                      m, n, size(B,2),
-                      A, max(1,stride(A,2)), newB, max(1,stride(B,2),n),
-                      s, $elty(rcond), rnk, work,
-                      lwork, iwork, info)
-                chklapackerror(info[])
-                if i == 1
-                    lwork = BlasInt(real(work[1]))
-                    resize!(work, lwork)
-                    resize!(iwork, iwork[1])
-                end
-            end
-            subsetrows(B, newB, n), rnk[]
+            # workspace query returns lwork as work[1] and iwork length as iwork[1]
+            gelsd!(A, newB, s, rcond, work, BlasInt(-1), iwork)
+            lwork = BlasInt(real(work[1]))
+            resize!(work, lwork)
+            resize!(iwork, iwork[1])
+            _, rnk = gelsd!(A, newB, s, rcond, work, lwork, iwork)
+            subsetrows(B, newB, n), rnk
         end
 
         #       SUBROUTINE DGELSY( M, N, NRHS, A, LDA, B, LDB, JPVT, RCOND, RANK,
@@ -1373,40 +1417,45 @@ for (gelsd, gelsy, elty) in
         # *     .. Array Arguments ..
         #       INTEGER            JPVT( * )
         #       DOUBLE PRECISION   A( LDA, * ), B( LDB, * ), WORK( * )
+        function gelsy!(A::AbstractMatrix{$elty}, B::AbstractVecOrMat{$elty}, jpvt::AbstractVector{BlasInt},
+                        rcond::Real, work::AbstractVector{$elty}, lwork::Integer)
+            require_one_based_indexing(A, B, jpvt, work)
+            chkstride1(A, B, jpvt, work)
+            m, n = size(A)
+            if length(jpvt) < n
+                throw(DimensionMismatch(lazy"jpvt has length $(length(jpvt)), but needs at least $n"))
+            end
+            _chk_lwork(work, lwork)
+            rnk  = Ref{BlasInt}()
+            info = Ref{BlasInt}()
+            ccall((@blasfunc($gelsy), libblastrampoline), Cvoid,
+                (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
+                 Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Ptr{BlasInt},
+                 Ref{$elty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
+                 Ptr{BlasInt}),
+                m, n, size(B,2), A,
+                max(1,stride(A,2)), B, max(1,stride(B,2)), jpvt,
+                $elty(rcond), rnk, work, lwork,
+                info)
+            chklapackerror(info[])
+            B, rnk[]
+        end
         function gelsy!(A::AbstractMatrix{$elty}, B::AbstractVecOrMat{$elty}, rcond::Real=eps($elty))
             require_one_based_indexing(A, B)
             chkstride1(A)
-            m = size(A, 1)
-            n = size(A, 2)
-            nrhs = size(B, 2)
+            m, n = size(A)
             if size(B, 1) != m
                 throw(DimensionMismatch(lazy"B has leading dimension $(size(B,1)) but needs $m"))
             end
             newB = [B; zeros($elty, max(0, n - size(B, 1)), size(B, 2))]
-            lda = max(1, stride(A,2))
-            ldb = max(1, stride(newB,2))
             jpvt = zeros(BlasInt, n)
-            rnk = Ref{BlasInt}()
             work = Vector{$elty}(undef, 1)
-            lwork = BlasInt(-1)
-            info = Ref{BlasInt}()
-            for i = 1:2  # first call returns lwork as work[1]
-                ccall((@blasfunc($gelsy), libblastrampoline), Cvoid,
-                    (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
-                     Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Ptr{BlasInt},
-                     Ref{$elty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
-                     Ptr{BlasInt}),
-                    m, n, nrhs, A,
-                    lda, newB, ldb, jpvt,
-                    $elty(rcond), rnk, work, lwork,
-                    info)
-                chklapackerror(info[])
-                if i == 1
-                    lwork = BlasInt(work[1])
-                    resize!(work, lwork)
-                end
-            end
-            subsetrows(B, newB, n), rnk[]
+            # workspace query returns lwork as work[1]
+            gelsy!(A, newB, jpvt, rcond, work, BlasInt(-1))
+            lwork = BlasInt(work[1])
+            resize!(work, lwork)
+            _, rnk = gelsy!(A, newB, jpvt, rcond, work, lwork)
+            subsetrows(B, newB, n), rnk
         end
     end
 end
@@ -1425,40 +1474,52 @@ for (gelsd, gelsy, elty, relty) in
         #       INTEGER            IWORK( * )
         #       DOUBLE PRECISION   RWORK( * ), S( * )
         #       COMPLEX*16         A( LDA, * ), B( LDB, * ), WORK( * )
+        function gelsd!(A::AbstractMatrix{$elty}, B::AbstractVecOrMat{$elty}, s::AbstractVector{$relty},
+                        rcond::Real, work::AbstractVector{$elty}, lwork::Integer,
+                        rwork::AbstractVector{$relty}, iwork::AbstractVector{BlasInt})
+            require_one_based_indexing(A, B, s, work, rwork, iwork)
+            chkstride1(A, B, s, work, rwork, iwork)
+            m, n = size(A)
+            if length(s) < min(m, n)
+                throw(DimensionMismatch(lazy"s has length $(length(s)), but needs at least $(min(m, n))"))
+            end
+            _chk_lwork(work, lwork)
+            isempty(rwork) && throw(DimensionMismatch("rwork must not be empty"))
+            isempty(iwork) && throw(DimensionMismatch("iwork must not be empty"))
+            rnk  = Ref{BlasInt}()
+            info = Ref{BlasInt}()
+            ccall((@blasfunc($gelsd), libblastrampoline), Cvoid,
+                  (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
+                   Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Ptr{$relty},
+                   Ref{$relty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
+                   Ptr{$relty}, Ptr{BlasInt}, Ptr{BlasInt}),
+                  m, n, size(B,2), A,
+                  max(1,stride(A,2)), B, max(1,stride(B,2)), s,
+                  $relty(rcond), rnk, work, lwork,
+                  rwork, iwork, info)
+            chklapackerror(info[])
+            B, rnk[]
+        end
         function gelsd!(A::AbstractMatrix{$elty}, B::AbstractVecOrMat{$elty}, rcond::Real=-one($relty))
             require_one_based_indexing(A, B)
-            chkstride1(A, B)
+            chkstride1(A)
             m, n  = size(A)
             if size(B, 1) != m
                 throw(DimensionMismatch(lazy"B has leading dimension $(size(B,1)) but needs $m"))
             end
-            newB = [B; zeros($elty, max(0, n - size(B, 1)), size(B, 2))]
+            newB  = [B; zeros($elty, max(0, n - size(B, 1)), size(B, 2))]
             s     = similar(A, $relty, min(m, n))
-            rnk   = Ref{BlasInt}()
-            info  = Ref{BlasInt}()
             work  = Vector{$elty}(undef, 1)
-            lwork = BlasInt(-1)
             rwork = Vector{$relty}(undef, 1)
             iwork = Vector{BlasInt}(undef, 1)
-            for i = 1:2  # first call returns lwork as work[1], rwork length as rwork[1] and iwork length as iwork[1]
-                ccall((@blasfunc($gelsd), libblastrampoline), Cvoid,
-                      (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
-                       Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Ptr{$relty},
-                       Ref{$relty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
-                       Ptr{$relty}, Ref{BlasInt}, Ref{BlasInt}),
-                      m, n, size(B,2), A,
-                      max(1,stride(A,2)), newB, max(1,stride(B,2),n), s,
-                      $relty(rcond), rnk, work, lwork,
-                      rwork, iwork, info)
-                chklapackerror(info[])
-                if i == 1
-                    lwork = BlasInt(real(work[1]))
-                    resize!(work, lwork)
-                    resize!(rwork, BlasInt(rwork[1]))
-                    resize!(iwork, iwork[1])
-                end
-            end
-            subsetrows(B, newB, n), rnk[]
+            # workspace query returns lwork as work[1], rwork length as rwork[1] and iwork length as iwork[1]
+            gelsd!(A, newB, s, rcond, work, BlasInt(-1), rwork, iwork)
+            lwork = BlasInt(real(work[1]))
+            resize!(work, lwork)
+            resize!(rwork, BlasInt(rwork[1]))
+            resize!(iwork, iwork[1])
+            _, rnk = gelsd!(A, newB, s, rcond, work, lwork, rwork, iwork)
+            subsetrows(B, newB, n), rnk
         end
 
         #       SUBROUTINE ZGELSY( M, N, NRHS, A, LDA, B, LDB, JPVT, RCOND, RANK,
@@ -1471,65 +1532,147 @@ for (gelsd, gelsy, elty, relty) in
         #       INTEGER            JPVT( * )
         #       DOUBLE PRECISION   RWORK( * )
         #       COMPLEX*16         A( LDA, * ), B( LDB, * ), WORK( * )
+        function gelsy!(A::AbstractMatrix{$elty}, B::AbstractVecOrMat{$elty}, jpvt::AbstractVector{BlasInt},
+                        rcond::Real, work::AbstractVector{$elty}, lwork::Integer,
+                        rwork::AbstractVector{$relty})
+            require_one_based_indexing(A, B, jpvt, work, rwork)
+            chkstride1(A, B, jpvt, work, rwork)
+            m, n = size(A)
+            if length(jpvt) < n
+                throw(DimensionMismatch(lazy"jpvt has length $(length(jpvt)), but needs at least $n"))
+            end
+            if length(rwork) < 2n
+                throw(DimensionMismatch(lazy"rwork has length $(length(rwork)), but needs at least $(2n)"))
+            end
+            _chk_lwork(work, lwork)
+            rnk  = Ref{BlasInt}()
+            info = Ref{BlasInt}()
+            ccall((@blasfunc($gelsy), libblastrampoline), Cvoid,
+                (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
+                 Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Ptr{BlasInt},
+                 Ref{$relty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
+                 Ptr{$relty}, Ptr{BlasInt}),
+                m, n, size(B,2), A,
+                max(1,stride(A,2)), B, max(1,stride(B,2)), jpvt,
+                $relty(rcond), rnk, work, lwork,
+                rwork, info)
+            chklapackerror(info[])
+            B, rnk[]
+        end
         function gelsy!(A::AbstractMatrix{$elty}, B::AbstractVecOrMat{$elty}, rcond::Real=eps($relty))
             require_one_based_indexing(A, B)
-            chkstride1(A, B)
+            chkstride1(A)
             m, n = size(A)
-            nrhs = size(B, 2)
             if size(B, 1) != m
                 throw(DimensionMismatch(lazy"B has leading dimension $(size(B,1)) but needs $m"))
             end
-            newB = [B; zeros($elty, max(0, n - size(B, 1)), size(B, 2))]
-            lda = max(1, m)
-            ldb = max(1, m, n)
-            jpvt = zeros(BlasInt, n)
-            rnk = Ref{BlasInt}(1)
-            work = Vector{$elty}(undef, 1)
-            lwork = BlasInt(-1)
+            newB  = [B; zeros($elty, max(0, n - size(B, 1)), size(B, 2))]
+            jpvt  = zeros(BlasInt, n)
+            work  = Vector{$elty}(undef, 1)
             rwork = Vector{$relty}(undef, 2n)
-            info = Ref{BlasInt}()
-            for i = 1:2  # first call returns lwork as work[1]
-                ccall((@blasfunc($gelsy), libblastrampoline), Cvoid,
-                    (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
-                     Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Ptr{BlasInt},
-                     Ref{$relty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
-                     Ptr{$relty}, Ptr{BlasInt}),
-                    m, n, nrhs, A,
-                    lda, newB, ldb, jpvt,
-                    $relty(rcond), rnk, work, lwork,
-                    rwork, info)
-                chklapackerror(info[])
-                if i == 1
-                    lwork = BlasInt(real(work[1]))
-                    resize!(work, lwork)
-                end
-            end
-            subsetrows(B, newB, n), rnk[]
+            # workspace query returns lwork as work[1]
+            gelsy!(A, newB, jpvt, rcond, work, BlasInt(-1), rwork)
+            lwork = BlasInt(real(work[1]))
+            resize!(work, lwork)
+            _, rnk = gelsy!(A, newB, jpvt, rcond, work, lwork, rwork)
+            subsetrows(B, newB, n), rnk
         end
     end
 end
 
 """
-    gelsd!(A, B, rcond) -> (B, rnk)
+    gelsd!(A, B, rcond=-1) -> (X, rnk)
 
-Computes the least norm solution of `A * X = B` by finding the `SVD`
-factorization of `A`, then dividing-and-conquering the problem. `B`
-is overwritten with the solution `X`. Singular values below `rcond`
-will be treated as zero. Returns the solution in `B` and the effective rank
-of `A` in `rnk`.
+Computes the minimum-norm solution `X` of the (possibly rank-deficient) least squares
+problem `min ‖A * X - B‖₂` using the singular value decomposition (SVD) of `A`, computed
+by a divide-and-conquer method. Singular values `s[i] ≤ rcond * s[1]` are treated as zero;
+if `rcond < 0`, machine precision is used instead. Returns the solution `X` and the
+effective rank `rnk` of `A`.
+
+`A` is overwritten. `B` is *not* overwritten: since LAPACK requires a right-hand side buffer
+with `max(size(A)...)` rows, `B` is copied into a newly allocated buffer, and the solution
+`X` is returned as a newly allocated array.
+
+For allocation-free use, see the low-level method
+`gelsd!(A, B, s, rcond, work, lwork, [rwork,] iwork)`.
 """
 gelsd!(A::AbstractMatrix, B::AbstractVecOrMat, rcond::Real)
 
 """
-    gelsy!(A, B, rcond) -> (B, rnk)
+    gelsd!(A, B, s, rcond, work, lwork, iwork) -> (B, rnk)
+    gelsd!(A, B, s, rcond, work, lwork, rwork, iwork) -> (B, rnk)
 
-Computes the least norm solution of `A * X = B` by finding the full `QR`
-factorization of `A`, then dividing-and-conquering the problem. `B`
-is overwritten with the solution `X`. Singular values below `rcond`
-will be treated as zero. Returns the solution in `B` and the effective rank
-of `A` in `rnk`.
+Low-level, non-allocating interface to LAPACK's `xGELSD`, with arguments in LAPACK order.
+The second method is for complex `A`. All arrays must be provided by the caller:
+
+- `A`: overwritten.
+- `B`: right-hand side buffer with at least `max(size(A)...)` rows. On input, its first
+  `size(A, 1)` rows contain the right-hand side; on output, its first `size(A, 2)` rows
+  contain the solution. For `size(A, 1) < size(A, 2)`, the right-hand side must be padded
+  by the caller.
+- `s`: real vector of length at least `min(size(A)...)`; on output, contains the singular
+  values of `A` in decreasing order.
+- `work`, `lwork`: workspace of length at least `lwork`.
+- `rwork`, `iwork`: real and integer workspaces.
+
+If `lwork == -1`, a workspace query is performed instead: the optimal `lwork` is returned
+in `work[1]`, the minimal length of `iwork` in `iwork[1]` and, for complex `A`, the minimal
+length of `rwork` in `rwork[1]`. The workspaces must be at least as large as reported by
+the query; only their being nonempty is checked on the Julia side.
+
+Returns `B` and the effective rank `rnk` of `A`.
+
+!!! compat "Julia 1.14"
+    This method requires at least Julia 1.14.
+"""
+gelsd!(A::AbstractMatrix, B::AbstractVecOrMat, s::AbstractVector, rcond::Real, work::AbstractVector, lwork::Integer, iwork::AbstractVector)
+
+"""
+    gelsy!(A, B, rcond=eps(real(eltype(A)))) -> (X, rnk)
+
+Computes the minimum-norm solution `X` of the (possibly rank-deficient) least squares
+problem `min ‖A * X - B‖₂` using a complete orthogonal factorization of `A`, which is
+obtained from a `QR` factorization with column pivoting. The effective rank `rnk` of `A`
+is determined as the order of the largest leading triangular submatrix of the `R` factor
+whose estimated condition number is less than `1/rcond`. Returns the solution `X` and the
+effective rank `rnk` of `A`.
+
+`A` is overwritten with its complete orthogonal factorization. `B` is *not* overwritten:
+since LAPACK requires a right-hand side buffer with `max(size(A)...)` rows, `B` is copied
+into a newly allocated buffer, and the solution `X` is returned as a newly allocated array.
+
+For allocation-free use, see the low-level method
+`gelsy!(A, B, jpvt, rcond, work, lwork[, rwork])`.
 """
 gelsy!(A::AbstractMatrix, B::AbstractVecOrMat, rcond::Real)
+
+"""
+    gelsy!(A, B, jpvt, rcond, work, lwork) -> (B, rnk)
+    gelsy!(A, B, jpvt, rcond, work, lwork, rwork) -> (B, rnk)
+
+Low-level, non-allocating interface to LAPACK's `xGELSY`, with arguments in LAPACK order.
+The second method is for complex `A`. All arrays must be provided by the caller:
+
+- `A`: overwritten with its complete orthogonal factorization.
+- `B`: right-hand side buffer with at least `max(size(A)...)` rows. On input, its first
+  `size(A, 1)` rows contain the right-hand side; on output, its first `size(A, 2)` rows
+  contain the solution. For `size(A, 1) < size(A, 2)`, the right-hand side must be padded
+  by the caller.
+- `jpvt`: integer vector of length at least `size(A, 2)`. On input, `jpvt[j] ≠ 0` moves
+  column `j` of `A` to the front, while `jpvt[j] == 0` leaves it free, so pass zeros for
+  unrestricted pivoting. On output, the factorization is that of `A[:, jpvt]`.
+- `work`, `lwork`: workspace of length at least `lwork`.
+- `rwork`: real workspace of length at least `2 * size(A, 2)`; only for complex `A`.
+
+If `lwork == -1`, a workspace query is performed instead, and the optimal `lwork` is
+returned in `work[1]`.
+
+Returns `B` and the effective rank `rnk` of `A`.
+
+!!! compat "Julia 1.14"
+    This method requires at least Julia 1.14.
+"""
+gelsy!(A::AbstractMatrix, B::AbstractVecOrMat, jpvt::AbstractVector, rcond::Real, work::AbstractVector, lwork::Integer)
 
 for (gglse, elty) in ((:dgglse_, :Float64),
                       (:sgglse_, :Float32),
@@ -1669,6 +1812,7 @@ for (geev, gesvd, gesdd, ggsvd, elty, relty) in
             require_one_based_indexing(A)
             chkstride1(A)
             @chkvalidparam 1 job ('A', 'S', 'O', 'N')
+            chkfinite(A) # the SVD routines may not return for NaNs and Infs
             m, n   = size(A)
             minmn  = min(m, n)
             if job == 'A'
@@ -1753,6 +1897,7 @@ for (geev, gesvd, gesdd, ggsvd, elty, relty) in
             @chkvalidparam 1 jobu ('A', 'S', 'O', 'N')
             @chkvalidparam 2 jobvt ('A', 'S', 'O', 'N')
             (jobu == jobvt == 'O') && throw(ArgumentError("jobu and jobvt cannot both be O"))
+            chkfinite(A) # the SVD routines may not return for NaNs and Infs
             m, n   = size(A)
             minmn  = min(m, n)
             S      = similar(A, $relty, minmn)
@@ -1829,6 +1974,8 @@ for (geev, gesvd, gesdd, ggsvd, elty, relty) in
             if size(B, 2) != n
                 throw(DimensionMismatch(lazy"B has second dimension $(size(B,2)) but needs $n"))
             end
+            chkfinite(A) # the SVD routines may not return for NaNs and Infs
+            chkfinite(B)
             p = size(B, 1)
             k = Vector{BlasInt}(undef, 1)
             l = Vector{BlasInt}(undef, 1)
@@ -1959,6 +2106,8 @@ for (f, elty) in ((:dggsvd3_, :Float64),
             if size(B, 2) != n
                 throw(DimensionMismatch(lazy"B has second dimension $(size(B,2)) but needs $n"))
             end
+            chkfinite(A) # the SVD routines may not return for NaNs and Infs
+            chkfinite(B)
             p = size(B, 1)
             k = Ref{BlasInt}()
             l = Ref{BlasInt}()
@@ -2021,6 +2170,8 @@ for (f, elty, relty) in ((:zggsvd3_, :ComplexF64, :Float64),
             if size(B, 2) != n
                 throw(DimensionMismatch(lazy"B has second dimension $(size(B,2)) but needs $n"))
             end
+            chkfinite(A) # the SVD routines may not return for NaNs and Infs
+            chkfinite(B)
             p = size(B, 1)
             k = Vector{BlasInt}(undef, 1)
             l = Vector{BlasInt}(undef, 1)
@@ -2192,6 +2343,8 @@ for (geevx, ggev, ggev3, elty) in
             if n != m
                 throw(DimensionMismatch(lazy"A has dimensions $(size(A)), and B has dimensions $(size(B)), but A and B must have the same size"))
             end
+            chkfinite(A) # for Infs or NaNs, LAPACK may take very long to fail, or corrupt memory (#1808)
+            chkfinite(B)
             ldvl = 0
             if jobvl == 'V'
                 ldvl = n
@@ -2256,6 +2409,8 @@ for (geevx, ggev, ggev3, elty) in
             if n != m
                 throw(DimensionMismatch(lazy"A has dimensions $(size(A)), and B has dimensions $(size(B)), but A and B must have the same size"))
             end
+            chkfinite(A) # for Infs or NaNs, LAPACK may take very long to fail, or corrupt memory (#1808)
+            chkfinite(B)
             ldvl = 0
             if jobvl == 'V'
                 ldvl = n
@@ -2407,6 +2562,8 @@ for (geevx, ggev, ggev3, elty, relty) in
             if n != m
                 throw(DimensionMismatch(lazy"A has dimensions $(size(A)), and B has dimensions $(size(B)), but A and B must have the same size"))
             end
+            chkfinite(A) # for Infs or NaNs, LAPACK may take very long to fail, or corrupt memory (#1808)
+            chkfinite(B)
             ldvl = 0
             if jobvl == 'V'
                 ldvl = n
@@ -2472,6 +2629,8 @@ for (geevx, ggev, ggev3, elty, relty) in
             if n != m
                 throw(DimensionMismatch(lazy"A has dimensions $(size(A)), and B has dimensions $(size(B)), but A and B must have the same size"))
             end
+            chkfinite(A) # for Infs or NaNs, LAPACK may take very long to fail, or corrupt memory (#1808)
+            chkfinite(B)
             ldvl = 0
             if jobvl == 'V'
                 ldvl = n
@@ -2835,7 +2994,7 @@ for (orglq, orgqr, orgql, orgrq, ormlq, ormqr, ormql, ormrq, gemqrt, elty) in
                 end
             end
             if n < size(A,2)
-                reshape(resize!(vec(A), m * n), m, n)
+                A[:,1:n]
             else
                 A
             end
@@ -2871,7 +3030,7 @@ for (orglq, orgqr, orgql, orgrq, ormlq, ormqr, ormql, ormrq, gemqrt, elty) in
                 end
             end
             if n < size(A,2)
-                reshape(resize!(vec(A), m * n), m, n)
+                A[:,1:n]
             else
                 A
             end
@@ -2924,6 +3083,7 @@ for (orglq, orgqr, orgql, orgrq, ormlq, ormqr, ormql, ormrq, gemqrt, elty) in
             chktrans(trans)
             chkside(side)
             chkstride1(A, C, tau)
+            chknoalias(C, A, tau)
             m,n = ndims(C) == 2 ? size(C) : (size(C, 1), 1)
             nA = size(A, 2)
             k   = length(tau)
@@ -2971,6 +3131,7 @@ for (orglq, orgqr, orgql, orgrq, ormlq, ormqr, ormql, ormrq, gemqrt, elty) in
             chktrans(trans)
             chkside(side)
             chkstride1(A, C, tau)
+            chknoalias(C, A, tau)
             m,n = ndims(C) == 2 ? size(C) : (size(C, 1), 1)
             mA  = size(A, 1)
             k   = length(tau)
@@ -3021,6 +3182,7 @@ for (orglq, orgqr, orgql, orgrq, ormlq, ormqr, ormql, ormrq, gemqrt, elty) in
             chktrans(trans)
             chkside(side)
             chkstride1(A, C, tau)
+            chknoalias(C, A, tau)
             m,n = ndims(C) == 2 ? size(C) : (size(C, 1), 1)
             mA  = size(A, 1)
             k   = length(tau)
@@ -3071,6 +3233,7 @@ for (orglq, orgqr, orgql, orgrq, ormlq, ormqr, ormql, ormrq, gemqrt, elty) in
             chktrans(trans)
             chkside(side)
             chkstride1(A, C, tau)
+            chknoalias(C, A, tau)
             m,n = ndims(C) == 2 ? size(C) : (size(C, 1), 1)
             nA  = size(A, 2)
             k   = length(tau)
@@ -3110,6 +3273,7 @@ for (orglq, orgqr, orgql, orgrq, ormlq, ormqr, ormql, ormrq, gemqrt, elty) in
             chktrans(trans)
             chkside(side)
             chkstride1(V, T, C)
+            chknoalias(C, V, T)
             m,n = ndims(C) == 2 ? size(C) : (size(C, 1), 1)
             nb, k = size(T)
             if k == 0
@@ -3363,7 +3527,7 @@ for (posv, potrf, potri, potrs, pstrf, elty, rtyp) in
             n = checksquare(A)
             chkuplo(uplo)
             piv  = similar(A, BlasInt, n)
-            rank = Vector{BlasInt}(undef, 1)
+            rank = zeros(BlasInt, 1)
             work = Vector{$rtyp}(undef, 2n)
             info = Ref{BlasInt}()
             ccall((@blasfunc($pstrf), libblastrampoline), Cvoid,
@@ -3660,8 +3824,8 @@ trtrs!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractM
 
 #Eigenvector computation and condition number estimation
 for (trcon, trevc, trrfs, elty) in
-    ((:dtrcon_,:dtrevc_,:dtrrfs_,:Float64),
-     (:strcon_,:strevc_,:strrfs_,:Float32))
+    ((:dtrcon_,:dtrevc3_,:dtrrfs_,:Float64),
+     (:strcon_,:strevc3_,:strrfs_,:Float32))
     @eval begin
         # SUBROUTINE DTRCON( NORM, UPLO, DIAG, N, A, LDA, RCOND, WORK,
         #                  IWORK, INFO )
@@ -3694,12 +3858,12 @@ for (trcon, trevc, trrfs, elty) in
             rcond[]
         end
 
-        # SUBROUTINE DTREVC( SIDE, HOWMNY, SELECT, N, T, LDT, VL, LDVL, VR,
-        #                    LDVR, MM, M, WORK, INFO )
+        # SUBROUTINE DTREVC3( SIDE, HOWMNY, SELECT, N, T, LDT, VL, LDVL, VR,
+        #                    LDVR, MM, M, WORK, LWORK, INFO )
         #
         # .. Scalar Arguments ..
         # CHARACTER          HOWMNY, SIDE
-        # INTEGER            INFO, LDT, LDVL, LDVR, M, MM, N
+        # INTEGER            LWORK, INFO, LDT, LDVL, LDVR, M, MM, N
         # ..
         # .. Array Arguments ..
         # LOGICAL            SELECT( * )
@@ -3722,38 +3886,42 @@ for (trcon, trevc, trrfs, elty) in
 
             # Allocate
             m = Ref{BlasInt}()
-            work = Vector{$elty}(undef, 3n)
+            work = Vector{$elty}(undef, 1)
+            lwork = BlasInt(-1)
             info = Ref{BlasInt}()
+            for i = 1:2  # first call returns lwork as work[1]
+                ccall((@blasfunc($trevc), libblastrampoline), Cvoid,
+                    (Ref{UInt8}, Ref{UInt8}, Ptr{BlasInt}, Ref{BlasInt},
+                    Ptr{$elty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
+                    Ptr{$elty}, Ref{BlasInt}, Ref{BlasInt}, Ptr{BlasInt},
+                    Ptr{$elty}, Ref{BlasInt}, Ref{BlasInt}, Clong, Clong),
+                    side, howmny, select, n,
+                    T, ldt, VL, ldvl,
+                    VR, ldvr, mm, m,
+                    work, lwork, info, 1, 1)
+                chklapackerror(info[])
+                if i == 1
+                    lwork = BlasInt(work[1])
+                    resize!(work, lwork)
+                end
+            end
 
-            ccall((@blasfunc($trevc), libblastrampoline), Cvoid,
-                (Ref{UInt8}, Ref{UInt8}, Ptr{BlasInt}, Ref{BlasInt},
-                 Ptr{$elty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
-                 Ptr{$elty}, Ref{BlasInt}, Ref{BlasInt}, Ptr{BlasInt},
-                 Ptr{$elty}, Ref{BlasInt}, Clong, Clong),
-                side, howmny, select, n,
-                T, ldt, VL, ldvl,
-                VR, ldvr, mm, m,
-                work, info, 1, 1)
-            chklapackerror(info[])
-
-            VLn = size(VL, 1)
-            VRn = size(VR, 1)
             #Decide what exactly to return
             if howmny == 'S' #compute selected eigenvectors
                 if side == 'L' #left eigenvectors only
-                    return select, reshape(resize!(vec(VL), VLn * m[]), VLn, m[])
+                    return select, (m[] == size(VL, 2) ? VL : VL[:, 1:m[]])
                 elseif side == 'R' #right eigenvectors only
-                    return select, reshape(resize!(vec(VR), VRn * m[]), VRn, m[])
+                    return select, (m[] == size(VR, 2) ? VR : VR[:, 1:m[]])
                 else #side == 'B' #both eigenvectors
-                    return select, reshape(resize!(vec(VL), VLn * m[]), VLn, m[]), reshape(resize!(vec(VR), VRn * m[]), VRn, m[])
+                    return select, (m[] == size(VL, 2) ? VL : VL[:, 1:m[]]), (m[] == size(VR, 2) ? VR : VR[:, 1:m[]])
                 end
             else #compute all eigenvectors
                 if side == 'L' #left eigenvectors only
-                    return reshape(resize!(vec(VL), VLn * m[]), VLn, m[])
+                    return (m[] == size(VL, 2) ? VL : VL[:, 1:m[]])
                 elseif side == 'R' #right eigenvectors only
-                    return reshape(resize!(vec(VR), VRn * m[]), VRn, m[])
+                    return (m[] == size(VR, 2) ? VR : VR[:, 1:m[]])
                 else #side == 'B' #both eigenvectors
-                    return reshape(resize!(vec(VL), VLn * m[]), VLn, m[]), reshape(resize!(vec(VR), VRn * m[]), VRn, m[])
+                    return (m[] == size(VL, 2) ? VL : VL[:, 1:m[]]), (m[] == size(VR, 2) ? VR : VR[:, 1:m[]])
                 end
             end
         end
@@ -3798,8 +3966,8 @@ for (trcon, trevc, trrfs, elty) in
 end
 
 for (trcon, trevc, trrfs, elty, relty) in
-    ((:ztrcon_,:ztrevc_,:ztrrfs_,:ComplexF64,:Float64),
-     (:ctrcon_,:ctrevc_,:ctrrfs_,:ComplexF32, :Float32))
+    ((:ztrcon_,:ztrevc3_,:ztrrfs_,:ComplexF64,:Float64),
+     (:ctrcon_,:ctrevc3_,:ctrrfs_,:ComplexF32, :Float32))
     @eval begin
         # SUBROUTINE ZTRCON( NORM, UPLO, DIAG, N, A, LDA, RCOND, WORK,
         #                   RWORK, INFO )
@@ -3832,12 +4000,12 @@ for (trcon, trevc, trrfs, elty, relty) in
             rcond[]
         end
 
-        # SUBROUTINE ZTREVC( SIDE, HOWMNY, SELECT, N, T, LDT, VL, LDVL, VR,
-        #                    LDVR, MM, M, WORK, RWORK, INFO )
+        # SUBROUTINE ZTREVC3( SIDE, HOWMNY, SELECT, N, T, LDT, VL, LDVL, VR,
+        #                    LDVR, MM, M, WORK, LWORK, RWORK, LRWORK, INFO )
         #
         # .. Scalar Arguments ..
         # CHARACTER          HOWMNY, SIDE
-        # INTEGER            INFO, LDT, LDVL, LDVR, M, MM, N
+        # INTEGER            LWORK, LRWORK, INFO, LDT, LDVL, LDVR, M, MM, N
         # ..
         # .. Array Arguments ..
         # LOGICAL            SELECT( * )
@@ -3861,38 +4029,46 @@ for (trcon, trevc, trrfs, elty, relty) in
 
             # Allocate
             m = Ref{BlasInt}()
-            work = Vector{$elty}(undef, 2n)
-            rwork = Vector{$relty}(undef, n)
+            work = Vector{$elty}(undef, 1)
+            lwork = BlasInt(-1)
+            rwork = Vector{$relty}(undef, 1)
+            lrwork = BlasInt(-1)
             info = Ref{BlasInt}()
-            ccall((@blasfunc($trevc), libblastrampoline), Cvoid,
-                (Ref{UInt8}, Ref{UInt8}, Ptr{BlasInt}, Ref{BlasInt},
-                 Ptr{$elty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
-                 Ptr{$elty}, Ref{BlasInt}, Ref{BlasInt}, Ptr{BlasInt},
-                 Ptr{$elty}, Ptr{$relty}, Ref{BlasInt}, Clong, Clong),
-                side, howmny, select, n,
-                T, ldt, VL, ldvl,
-                VR, ldvr, mm, m,
-                work, rwork, info, 1, 1)
-            chklapackerror(info[])
+            for i = 1:2  # first call returns lwork as work[1] and lrwork as rwork[1]
+                ccall((@blasfunc($trevc), libblastrampoline), Cvoid,
+                    (Ref{UInt8}, Ref{UInt8}, Ptr{BlasInt}, Ref{BlasInt},
+                    Ptr{$elty}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
+                    Ptr{$elty}, Ref{BlasInt}, Ref{BlasInt}, Ptr{BlasInt},
+                    Ptr{$elty}, Ref{BlasInt}, Ptr{$relty}, Ref{BlasInt}, Ref{BlasInt}, Clong, Clong),
+                    side, howmny, select, n,
+                    T, ldt, VL, ldvl,
+                    VR, ldvr, mm, m,
+                    work, lwork, rwork, lrwork, info, 1, 1)
+                chklapackerror(info[])
+                if i == 1
+                    lwork = BlasInt(work[1])
+                    resize!(work, lwork)
+                    lrwork = BlasInt(rwork[1])
+                    resize!(rwork, lrwork)
+                end
+            end
 
-            VLn = size(VL, 1)
-            VRn = size(VR, 1)
             #Decide what exactly to return
             if howmny == 'S' #compute selected eigenvectors
                 if side == 'L' #left eigenvectors only
-                    return select, reshape(resize!(vec(VL), VLn * m[]), VLn, m[])
+                    return select, (m[] == size(VL, 2) ? VL : VL[:, 1:m[]])
                 elseif side == 'R' #right eigenvectors only
-                    return select, reshape(resize!(vec(VR), VRn * m[]), VRn, m[])
+                    return select, (m[] == size(VR, 2) ? VR : VR[:, 1:m[]])
                 else #side == 'B' #both eigenvectors
-                    return select, reshape(resize!(vec(VL), VLn * m[]), VLn, m[]), reshape(resize!(vec(VR), VRn * m[]), VRn, m[])
+                    return select, (m[] == size(VL, 2) ? VL : VL[:, 1:m[]]), (m[] == size(VR, 2) ? VR : VR[:, 1:m[]])
                 end
             else #compute all eigenvectors
                 if side == 'L' #left eigenvectors only
-                    return reshape(resize!(vec(VL), VLn * m[]), VLn, m[])
+                    return (m[] == size(VL, 2) ? VL : VL[:, 1:m[]])
                 elseif side == 'R' #right eigenvectors only
-                    return reshape(resize!(vec(VR), VRn * m[]), VRn, m[])
+                    return (m[] == size(VR, 2) ? VR : VR[:, 1:m[]])
                 else #side == 'B' #both eigenvectors
-                    return reshape(resize!(vec(VL), VLn * m[]), VLn, m[]), reshape(resize!(vec(VR), VRn * m[]), VRn, m[])
+                    return (m[] == size(VL, 2) ? VL : VL[:, 1:m[]]), (m[] == size(VR, 2) ? VR : VR[:, 1:m[]])
                 end
             end
         end
@@ -3989,9 +4165,14 @@ for (stev, stebz, stegr, stein, elty) in
             @chkvalidparam 1 job ('N', 'V')
             chkstride1(dv, ev)
             n = length(dv)
-            if length(ev) != n - 1 && length(ev) != n
-                throw(DimensionMismatch(lazy"ev has length $(length(ev)) but needs one less than or equal to dv's length, $n)"))
+            if n == 0 # for 0x0 matrices
+                return similar(dv, $elty, 0), similar(dv, $elty, 0, 0)
             end
+            if length(ev) != n - 1
+                throw(DimensionMismatch(lazy"ev has length $(length(ev)) but needs one less than dv's length, $n)"))
+            end
+            chknan(dv) # for NaNs, xSTEV may return wrong results
+            chknan(ev)
             Zmat = similar(dv, $elty, (n, job != 'N' ? n : 0))
             work = Vector{$elty}(undef, max(1, 2n-2))
             info = Ref{BlasInt}()
@@ -4016,6 +4197,9 @@ for (stev, stebz, stegr, stein, elty) in
             if length(ev) != n - 1
                 throw(DimensionMismatch(lazy"ev has length $(length(ev)) but needs one less than dv's length, $n)"))
             end
+            chknan(dv) # for NaNs, xSTEBZ may return wrong results
+            chknan(ev)
+            inputhasinf = _hasinf(dv) || _hasinf(ev)
             m = Ref{BlasInt}()
             nsplit = Vector{BlasInt}(undef, 1)
             w = similar(dv, $elty, n)
@@ -4036,8 +4220,9 @@ for (stev, stebz, stegr, stein, elty) in
                 dv, ev, m, nsplit,
                 w, iblock, isplit, work,
                 iwork, info, 1, 1)
-            chklapackerror(info[])
-            resize!(w, m[]), resize!(iblock, m[]), resize!(isplit, nsplit[1])
+            chklapackerror(info[], inputhasinf)
+            (m[] == n ? w : w[1:m[]]), (m[] == n ? iblock : iblock[1:m[]]),
+                (nsplit[1] == n ? isplit : isplit[1:nsplit[1]])
         end
 
         function stegr!(jobz::AbstractChar, range::AbstractChar, dv::AbstractVector{$elty}, ev::AbstractVector{$elty}, vl::Real, vu::Real, il::Integer, iu::Integer)
@@ -4046,23 +4231,25 @@ for (stev, stebz, stegr, stein, elty) in
             @chkvalidparam 2 range ('A', 'V', 'I')
             chkstride1(dv, ev)
             n = length(dv)
+            if n == 0 # for 0x0 matrices
+                return similar(dv, $elty, 0), similar(dv, $elty, jobz == 'N' ? 1 : 0, 0)
+            end
             ne = length(ev)
             if ne == n - 1
                 eev = [ev; zero($elty)]
-            elseif ne == n
-                eev = copy(ev)
-                eev[n] = zero($elty)
             else
-                throw(DimensionMismatch(lazy"ev has length $ne but needs one less than or equal to dv's length, $n)"))
+                throw(DimensionMismatch(lazy"ev has length $ne but needs one less than dv's length, $n)"))
             end
+            chknan(dv) # for NaNs, xSTEGR may not return, or return wrong results
+            chknan(ev)
 
             abstol = Vector{$elty}(undef, 1)
             m = Ref{BlasInt}()
             w = similar(dv, $elty, n)
             ldz = jobz == 'N' ? 1 : n
             Zn = range == 'I' ? iu-il+1 : n
-            Z = similar(dv, $elty, ldz * Zn)
-            isuppz = similar(dv, BlasInt, 2 * Zn)
+            Z = similar(dv, $elty, ldz, Zn)
+            isuppz = Vector{BlasInt}(undef, 2 * Zn)
             work = Vector{$elty}(undef, 1)
             lwork = BlasInt(-1)
             iwork = Vector{BlasInt}(undef, 1)
@@ -4090,7 +4277,7 @@ for (stev, stebz, stegr, stein, elty) in
                     resize!(iwork, liwork)
                 end
             end
-            return resize!(w, m[]), reshape(resize!(Z, ldz * m[]), ldz, m[])
+            return (m[] == n ? w : w[1:m[]]), (m[] == Zn ? Z : Z[:, 1:m[]])
         end
 
         function stein!(dv::AbstractVector{$elty}, ev_in::AbstractVector{$elty}, w_in::AbstractVector{$elty}, iblock_in::AbstractVector{BlasInt}, isplit_in::AbstractVector{BlasInt})
@@ -4100,11 +4287,8 @@ for (stev, stebz, stegr, stein, elty) in
             ne = length(ev_in)
             if ne == n - 1
                 ev = [ev_in; zero($elty)]
-            elseif ne == n
-                ev = copy(ev_in)
-                ev[n] = zero($elty)
             else
-                throw(DimensionMismatch(lazy"ev_in has length $ne but needs one less than or equal to dv's length, $n)"))
+                throw(DimensionMismatch(lazy"ev_in has length $ne but needs one less than dv's length, $n)"))
             end
             ldz = n #Leading dimension
             #Number of eigenvalues to find
@@ -4140,10 +4324,9 @@ for (stev, stebz, stegr, stein, elty) in
                 Ref{BlasInt}, Ptr{$elty}, Ptr{BlasInt}, Ptr{BlasInt},
                 Ptr{BlasInt}),
                 n, dv, ev, m, w, iblock, isplit, z, ldz, work, iwork, ifail, info)
-            chklapackerror(info[])
-            if any(ifail .!= 0)
-                # TODO: better error message / type
-                error("failed to converge eigenvectors:\n$(findall(!iszero, ifail))")
+            chkargsok(info[])
+            if info[] > 0
+                throw(ArgumentError(lazy"failed to converge eigenvectors: $(findall(!iszero, ifail))"c))
             end
             z
         end
@@ -5396,11 +5579,11 @@ for (syev, syevr, syevd, sygvd, elty) in
             W = similar(A, $elty, n)
             ldz = n
             if jobz == 'N'
-                Z = similar(A, $elty, 0)
+                Z = similar(A, $elty, ldz, 0)
             elseif jobz == 'V'
-                Z = similar(A, $elty, ldz * n)
+                Z = similar(A, $elty, ldz, range == 'I' ? iu - il + 1 : n)
             end
-            isuppz = similar(A, BlasInt, 2*n)
+            isuppz = Vector{BlasInt}(undef, 2*n)
             work   = Vector{$elty}(undef, 1)
             lwork  = BlasInt(-1)
             iwork  = Vector{BlasInt}(undef, 1)
@@ -5429,7 +5612,7 @@ for (syev, syevr, syevd, sygvd, elty) in
                 end
             end
             zm = jobz == 'V' ? m[] : 0
-            resize!(W, m[]), reshape(resize!(Z, ldz * zm), ldz, zm)
+            (m[] == n ? W : W[1:m[]]), (zm == size(Z, 2) ? Z : Z[:, 1:zm])
         end
         syevr!(jobz::AbstractChar, A::AbstractMatrix{$elty}) =
             syevr!(jobz, 'A', 'U', A, 0.0, 0.0, 0, 0, -1.0)
@@ -5599,12 +5782,12 @@ for (syev, syevr, syevd, sygvd, elty, relty) in
             W = similar(A, $relty, n)
             if jobz == 'N'
                 ldz = 1
-                Z = similar(A, $elty, 0)
+                Z = similar(A, $elty, ldz, 0)
             elseif jobz == 'V'
                 ldz = n
-                Z = similar(A, $elty, ldz * n)
+                Z = similar(A, $elty, ldz, range == 'I' ? iu - il + 1 : n)
             end
-            isuppz = similar(A, BlasInt, 2*n)
+            isuppz = Vector{BlasInt}(undef, 2*n)
             work   = Vector{$elty}(undef, 1)
             lwork  = BlasInt(-1)
             rwork  = Vector{$relty}(undef, 1)
@@ -5639,7 +5822,7 @@ for (syev, syevr, syevd, sygvd, elty, relty) in
                 end
             end
             zm = jobz == 'V' ? m[] : 0
-            resize!(W, m[]), reshape(resize!(Z, ldz * zm), ldz, zm)
+            (m[] == n ? W : W[1:m[]]), (zm == size(Z, 2) ? Z : Z[:, 1:zm])
         end
         syevr!(jobz::AbstractChar, A::AbstractMatrix{$elty}) =
             syevr!(jobz, 'A', 'U', A, 0.0, 0.0, 0, 0, -1.0)
@@ -5818,6 +6001,8 @@ for (bdsqr, relty, elty) in
             if length(e_) != n - 1
                 throw(DimensionMismatch(lazy"off-diagonal has length $(length(e_)) but should have length $(n - 1)"))
             end
+            chkfinite(d) # the SVD routines may not return for NaNs and Infs
+            chkfinite(e_)
             if ncvt > 0 && ldvt < n
                 throw(DimensionMismatch(lazy"leading dimension of Vt, $ldvt, must be at least $n"))
             end
@@ -5852,9 +6037,9 @@ end
     bdsqr!(uplo, d, e_, Vt, U, C) -> (d, Vt, U, C)
 
 Computes the singular value decomposition of a bidiagonal matrix with
-`d` on the diagonal and `e_` on the off-diagonal. If `uplo = U`, `e_` is
-the superdiagonal. If `uplo = L`, `e_` is the subdiagonal. Can optionally also
-compute the product `Q' * C`.
+`d` on the diagonal and `e_` on the off-diagonal using QR iteration.
+If `uplo = U`, `e_` is the superdiagonal. If `uplo = L`, `e_` is the subdiagonal.
+Can optionally also compute the product `Q' * C`.
 
 Returns the singular values in `d`, and the matrix `C` overwritten with `Q' * C`.
 """
@@ -5881,6 +6066,8 @@ for (bdsdc, elty) in
             chkstride1(d, e_)
             n, ldiq, ldq, ldu, ldvt = length(d), 1, 1, 1, 1
             chkuplo(uplo)
+            chkfinite(d) # the SVD routines may not return for NaNs and Infs
+            chkfinite(e_)
             if compq == 'N'
                 lwork = 6*n
             elseif compq == 'P'
@@ -5923,7 +6110,7 @@ end
     bdsdc!(uplo, compq, d, e_) -> (d, e, u, vt, q, iq)
 
 Computes the singular value decomposition of a bidiagonal matrix with `d` on the
-diagonal and `e_` on the off-diagonal using a divide and conqueq method.
+diagonal and `e_` on the off-diagonal using a divide and conquer method.
 If `uplo = U`, `e_` is the superdiagonal. If `uplo = L`, `e_` is the subdiagonal.
 If `compq = N`, only the singular values are found. If `compq = I`, the singular
 values and vectors are found. If `compq = P`, the singular values
@@ -6082,7 +6269,7 @@ for (orghr, elty) in
             require_one_based_indexing(A, tau)
             chkstride1(A, tau)
             n = checksquare(A)
-            if n - length(tau) != 1
+            if !iszero(n) && (n - length(tau) != 1)
                 throw(DimensionMismatch(lazy"tau has length $(length(tau)), needs $(n - 1)"))
             end
             work = Vector{$elty}(undef, 1)
@@ -6132,6 +6319,7 @@ for (ormhr, elty) in
 
             require_one_based_indexing(A, tau, C)
             chkstride1(A, tau, C)
+            chknoalias(C, A, tau)
             chkside(side)
             chktrans(trans)
             n = checksquare(A)
@@ -6339,7 +6527,7 @@ for (orgtr, elty) in
             require_one_based_indexing(A, tau)
             chkstride1(A, tau)
             n = checksquare(A)
-            if n - length(tau) != 1
+            if !iszero(n) && (n - length(tau) != 1)
                 throw(DimensionMismatch(lazy"tau has length $(length(tau)), needs $(n - 1)"))
             end
             chkuplo(uplo)
@@ -6390,13 +6578,14 @@ for (ormtr, elty) in
 
             require_one_based_indexing(A, tau, C)
             chkstride1(A, tau, C)
+            chknoalias(C, A, tau)
             n = checksquare(A)
             chkside(side)
             chkuplo(uplo)
             chktrans(trans)
             mC, nC = size(C, 1), size(C, 2)
 
-            if n - length(tau) != 1
+            if !iszero(n) && (n - length(tau) != 1)
                 throw(DimensionMismatch(lazy"tau has length $(length(tau)), needs $(n - 1)"))
             end
             if (side == 'L' && mC != n) || (side == 'R' && nC != n)
@@ -6444,6 +6633,7 @@ for (gees, gges, gges3, elty) in
             @chkvalidparam 1 jobvs ('N', 'V')
             chkstride1(A)
             n     = checksquare(A)
+            chknan(A) # LAPACK may take very long to fail for NaNs, but returns NaNs for Infs
             sdim  = Vector{BlasInt}(undef, 1)
             wr    = similar(A, $elty, n)
             wi    = similar(A, $elty, n)
@@ -6489,6 +6679,8 @@ for (gees, gges, gges3, elty) in
             if n != m
                 throw(DimensionMismatch(lazy"dimensions of A, ($n,$n), and B, ($m,$m), must match"))
             end
+            chkfinite(A) # for Infs or NaNs, LAPACK may take very long to fail, or return wrong results
+            chkfinite(B)
             sdim = BlasInt(0)
             alphar = similar(A, $elty, n)
             alphai = similar(A, $elty, n)
@@ -6541,6 +6733,8 @@ for (gees, gges, gges3, elty) in
             if n != m
                 throw(DimensionMismatch(lazy"dimensions of A, ($n,$n), and B, ($m,$m), must match"))
             end
+            chkfinite(A) # for Infs or NaNs, LAPACK may take very long to fail, or return wrong results
+            chkfinite(B)
             sdim = BlasInt(0)
             alphar = similar(A, $elty, n)
             alphai = similar(A, $elty, n)
@@ -6594,6 +6788,7 @@ for (gees, gges, gges3, elty, relty) in
             @chkvalidparam 1 jobvs ('N', 'V')
             chkstride1(A)
             n     = checksquare(A)
+            chknan(A) # LAPACK may take very long to fail for NaNs, but returns NaNs for Infs
             sort  = 'N'
             sdim  = BlasInt(0)
             w     = similar(A, $elty, n)
@@ -6641,6 +6836,8 @@ for (gees, gges, gges3, elty, relty) in
             if n != m
                 throw(DimensionMismatch(lazy"dimensions of A, ($n,$n), and B, ($m,$m), must match"))
             end
+            chkfinite(A) # for Infs or NaNs, LAPACK may take very long to fail, or return wrong results
+            chkfinite(B)
             sdim = BlasInt(0)
             alpha = similar(A, $elty, n)
             beta = similar(A, $elty, n)
@@ -6694,6 +6891,8 @@ for (gees, gges, gges3, elty, relty) in
             if n != m
                 throw(DimensionMismatch(lazy"dimensions of A, ($n,$n), and B, ($m,$m), must match"))
             end
+            chkfinite(A) # for Infs or NaNs, LAPACK may take very long to fail, or return wrong results
+            chkfinite(B)
             sdim = BlasInt(0)
             alpha = similar(A, $elty, n)
             beta = similar(A, $elty, n)
@@ -7179,19 +7378,27 @@ for (fn, elty) in ((:dlacpy_, :Float64),
             chkstride1(A, B)
             m, n = size(A)
             m1, n1 = size(B)
+            minmn = min(m, n)
             if uplo == 'U'
-                lacpy_size_check((m1, n1), (n < m ? n : m, n))
+                lacpy_size_check((m1, n1), (minmn, n))
             elseif uplo == 'L'
-                lacpy_size_check((m1, n1), (m, m < n ? m : n))
+                lacpy_size_check((m1, n1), (m, minmn))
             else
                 lacpy_size_check((m1, n1), (m, n))
             end
             lda = max(1, stride(A, 2))
             ldb = max(1, stride(B, 2))
-            ccall((@blasfunc($fn), libblastrampoline), Cvoid,
-                 (Ref{UInt8}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
-                  Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Clong),
-                  uplo, m, n, A, lda, B, ldb, 1)
+            if uplo == 'L' # handles https://github.com/Reference-LAPACK/lapack/issues/1183
+                ccall((@blasfunc($fn), libblastrampoline), Cvoid,
+                    (Ref{UInt8}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
+                    Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Clong),
+                    uplo, m, minmn, A, lda, B, ldb, 1)
+            else
+                ccall((@blasfunc($fn), libblastrampoline), Cvoid,
+                    (Ref{UInt8}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty},
+                    Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Clong),
+                    uplo, m, n, A, lda, B, ldb, 1)
+            end
             B
         end
     end

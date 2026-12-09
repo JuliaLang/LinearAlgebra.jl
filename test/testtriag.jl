@@ -2,13 +2,39 @@
 
 using Test, LinearAlgebra
 using LinearAlgebra: BlasFloat, errorbounds, full!, transpose!,
-    UpperOrUnitUpperTriangular, LowerOrUnitLowerTriangular, UnitUpperOrUnitLowerTriangular
+    UpperOrUnitUpperTriangular, LowerOrUnitLowerTriangular, UnitUpperOrUnitLowerTriangular,
+    UpperOrLowerTriangular
 
 check_uplo(::Any, ::Any, ::Any) = false
 check_uplo(::typeof(==), ::UpperOrUnitUpperTriangular, ::UpperOrUnitUpperTriangular) = true
 check_uplo(::typeof(==), ::LowerOrUnitLowerTriangular, ::LowerOrUnitLowerTriangular) = true
 check_uplo(::typeof(!=), ::UpperOrUnitUpperTriangular, ::LowerOrUnitLowerTriangular) = true
 check_uplo(::typeof(!=), ::LowerOrUnitLowerTriangular, ::UpperOrUnitUpperTriangular) = true
+
+# `copy` of a triangular matrix with a strided parent leaves the entries that the wrapper
+# ignores uninitialized; copying the whole parent keeps them deterministic in tests of
+# methods that should not read them
+tricopy(A::T) where {T<:UpperOrLowerTriangular} = T(copy(parent(A)))
+
+# Random triangular test matrix: random bits for `Bool`, small integers for `Int`, and a
+# well-conditioned Cholesky factor for floating-point element types. The parent is a full
+# matrix with random entries in the triangle that the wrapper ignores, and for the unit
+# triangular types its diagonal is not unit, so that methods reading these entries fail.
+function rand_triangular(t, uplo, elty, n)
+    A = if elty == Bool
+        B = rand(Bool, n, n)
+        # a nonzero diagonal keeps the non-unit matrices nonsingular
+        B[diagind(B)] .= t in (UpperTriangular, LowerTriangular)
+        B
+    elseif elty == Int
+        rand(2:7, n, n)
+    else
+        U = cholesky(randn(elty, n, n) |> t -> t't).U
+        R = randn(elty, n, n)
+        uplo === :U ? U + tril(R, -1) : U' + triu(R, 1)
+    end
+    return t(A)
+end
 
 # The following test block tries to call all methods in base/linalg/triangular.jl in order for a combination of input element types. Keep the ordering when adding code.
 function test_triangular(elty1_types)
@@ -21,24 +47,29 @@ function test_triangular(elty1_types)
             (UnitLowerTriangular, :L))
 
             # Construct test matrix
-            A1 = t1(elty1 == Int ? rand(1:7, n, n) : convert(Matrix{elty1}, (elty1 <: Complex ? complex.(randn(n, n), randn(n, n)) : randn(n, n)) |> t -> cholesky(t't).U |> t -> uplo1 === :U ? t : copy(t')))
+            A1 = rand_triangular(t1, uplo1, elty1, n)
             M1 = Matrix(A1)
             @test t1(A1) === A1
-            @test t1{eltype(A1)}(A1) === A1
+            @test t1{elty1}(A1) === A1
             # test the ctor works for AbstractMatrix
-            symm = Symmetric(rand(Int8, n, n))
-            t1s = t1{eltype(A1)}(symm)
-            @test typeof(t1s) == t1{eltype(A1),Symmetric{eltype(A1),Matrix{eltype(A1)}}}
-            t1t = t1{eltype(A1)}(t1(rand(Int8, n, n)))
-            @test typeof(t1t) == t1{eltype(A1),Matrix{eltype(A1)}}
+            symm = Symmetric(rand(elty1 == Bool ? Bool : Int8, n, n))
+            t1s = t1{elty1}(symm)
+            @test typeof(t1s) == t1{elty1,Symmetric{elty1,Matrix{elty1}}}
+            t1t = t1{elty1}(t1(rand(elty1 == Bool ? Bool : Int8, n, n)))
+            @test typeof(t1t) == t1{elty1,Matrix{elty1}}
 
             # Convert
-            @test convert(AbstractMatrix{eltype(A1)}, A1) == A1
+            @test convert(AbstractMatrix{elty1}, A1) == A1
             @test convert(Matrix, A1) == A1
-            @test t1{eltype(A1)}(convert(AbstractMatrix{eltype(A1)}, A1)) == A1
+            @test t1{elty1}(convert(AbstractMatrix{elty1}, A1)) == A1
+            # to the same wrapper type with a different element type
+            eltyw = promote_type(elty1, Float64)
+            @test convert(t1{eltyw,Matrix{eltyw}}, A1)::t1{eltyw,Matrix{eltyw}} == A1
+            @test convert(t1{eltyw}, A1)::t1{eltyw} == A1
 
             # full!
-            @test full!(copy(A1)) == A1
+            B = tricopy(A1)
+            @test full!(B) === parent(B) == M1
 
             # similar
             simA1 = similar(A1)
@@ -161,12 +192,12 @@ function test_triangular(elty1_types)
             # [c]transpose[!] (test views as well, see issue #14317)
             # transpose
             @test copy(transpose(A1)) == transpose(M1)
-            A1ctr = transpose!(copy(A1))
+            A1ctr = transpose!(tricopy(A1))
             @test A1ctr == transpose(A1)
             @test typeof(A1ctr).name == typeof(transpose(A1)).name
             # adjoint
             @test copy(A1') == M1'
-            A1cadj = adjoint!(copy(A1))
+            A1cadj = adjoint!(tricopy(A1))
             @test A1cadj == adjoint(A1)
             @test typeof(A1cadj).name == typeof(adjoint(A1)).name
 
@@ -177,20 +208,21 @@ function test_triangular(elty1_types)
                 # adjoint
                 @test copy(viewA1') == MviewA1'
                 # transpose!
-                @test transpose!(t1(view(copy(A1).data, vrange, vrange))) == transpose(viewA1)
+                @test transpose!(t1(view(tricopy(A1).data, vrange, vrange))) == transpose(viewA1)
                 # adjoint!
-                @test adjoint!(t1(view(copy(A1).data, vrange, vrange))) == adjoint(viewA1)
+                @test adjoint!(t1(view(tricopy(A1).data, vrange, vrange))) == adjoint(viewA1)
             end
 
             # diag
             @test diag(A1) == diagview(M1)
 
             # tr
-            @test tr(A1)::eltype(A1) == tr(M1)
+            @test tr(A1)::(elty1 == Bool ? Int : eltype(A1)) == tr(M1)
 
             # real
             @test real(A1) == real(M1)
             @test imag(A1) == imag(M1)
+            @test isreal(imag(A1))
             @test abs.(A1) == abs.(M1)
 
             # zero
@@ -232,14 +264,12 @@ function test_triangular(elty1_types)
             # scale
             if (A1 isa UpperTriangular || A1 isa LowerTriangular)
                 unitt = istriu(A1) ? UnitUpperTriangular : UnitLowerTriangular
-                if eltype(A1) == Int
-                    cr = 2
-                else
-                    cr = 0.5
-                end
+                # in-place scaling must keep the results representable in eltype(A1)
+                cr = eltype(A1) == Bool ? true : eltype(A1) == Int ? 2 : 0.5
+                β = eltype(A1) == Bool ? true : 2
                 ci = cr * im
                 if eltype(A1) <: Real
-                    A1tmp = copy(A1)
+                    A1tmp = tricopy(A1)
                     rmul!(A1tmp, cr)
                     @test A1tmp == cr * A1
                     A1tmp .= A1
@@ -252,11 +282,11 @@ function test_triangular(elty1_types)
                     @test A1tmp == cr * A2tmp
 
                     A1tmp .= A1
-                    @test mul!(A1tmp, A2tmp, cr, 0, 2) == 2A1
+                    @test mul!(A1tmp, A2tmp, cr, 0, β) == β*A1
                     A1tmp .= A1
-                    @test mul!(A1tmp, cr, A2tmp, 0, 2) == 2A1
+                    @test mul!(A1tmp, cr, A2tmp, 0, β) == β*A1
                 else
-                    A1tmp = copy(A1)
+                    A1tmp = tricopy(A1)
                     rmul!(A1tmp, ci)
                     @test A1tmp == ci * A1
                     A1tmp .= A1
@@ -291,7 +321,7 @@ function test_triangular(elty1_types)
             @test isa(invA1, t1)
             # make sure the call to LAPACK works right
             if eltype(A1) <: BlasFloat
-                @test LinearAlgebra.inv!(copy(A1)) ≈ inv(lu(M1))
+                @test LinearAlgebra.inv!(tricopy(A1)) ≈ inv(lu(M1))
             end
 
             # Determinant
@@ -347,7 +377,7 @@ function test_triangular(elty1_types)
                     (LowerTriangular, :L),
                     (UnitLowerTriangular, :L))
 
-                    A2 = t2(elty2 == Int ? rand(1:7, n, n) : convert(Matrix{elty2}, (elty2 <: Complex ? complex.(randn(n, n), randn(n, n)) : randn(n, n)) |> t -> cholesky(t't).U |> t -> uplo2 === :U ? t : copy(t')))
+                    A2 = rand_triangular(t2, uplo2, elty2, n)
                     M2 = Matrix(A2)
                     # Convert
                     if eltype(A1) <: Real && !(eltype(A2) <: Integer)
@@ -415,21 +445,21 @@ function test_triangular(elty1_types)
                     @test_throws DimensionMismatch transpose(A2) * offsizeA
                     @test_throws DimensionMismatch A2' * offsizeA
                     @test_throws DimensionMismatch A2 * offsizeA
-                    if (check_uplo(==, A1, A2) && eltype(A1) == eltype(A2) != Int && !(A1 isa UnitUpperOrUnitLowerTriangular))
-                        @test rdiv!(copy(A1), A2)::t1 ≈ A1 / A2 ≈ M1 / M2
-                        @test ldiv!(A2, copy(A1))::t1 ≈ A2 \ A1 ≈ M2 \ M1
+                    if (check_uplo(==, A1, A2) && eltype(A1) == eltype(A2) ∉ (Int, Bool) && !(A1 isa UnitUpperOrUnitLowerTriangular))
+                        @test rdiv!(tricopy(A1), A2)::t1 ≈ A1 / A2 ≈ M1 / M2
+                        @test ldiv!(A2, tricopy(A1))::t1 ≈ A2 \ A1 ≈ M2 \ M1
                     end
-                    if (check_uplo(!=, A1, A2) && eltype(A1) == eltype(A2) != Int && !(A2 isa UnitUpperOrUnitLowerTriangular))
-                        @test lmul!(adjoint(A1), copy(A2)) ≈ A1' * A2 ≈ M1' * M2
-                        @test lmul!(transpose(A1), copy(A2)) ≈ transpose(A1) * A2 ≈ transpose(M1) * M2
-                        @test ldiv!(adjoint(A1), copy(A2)) ≈ A1' \ A2 ≈ M1' \ M2
-                        @test ldiv!(transpose(A1), copy(A2)) ≈ transpose(A1) \ A2 ≈ transpose(M1) \ M2
+                    if (check_uplo(!=, A1, A2) && eltype(A1) == eltype(A2) ∉ (Int, Bool) && !(A2 isa UnitUpperOrUnitLowerTriangular))
+                        @test lmul!(adjoint(A1), tricopy(A2)) ≈ A1' * A2 ≈ M1' * M2
+                        @test lmul!(transpose(A1), tricopy(A2)) ≈ transpose(A1) * A2 ≈ transpose(M1) * M2
+                        @test ldiv!(adjoint(A1), tricopy(A2)) ≈ A1' \ A2 ≈ M1' \ M2
+                        @test ldiv!(transpose(A1), tricopy(A2)) ≈ transpose(A1) \ A2 ≈ transpose(M1) \ M2
                     end
-                    if (check_uplo(!=, A1, A2) && eltype(A1) == eltype(A2) != Int && !(A1 isa UnitUpperOrUnitLowerTriangular))
-                        @test rmul!(copy(A1), adjoint(A2)) ≈ A1 * A2' ≈ M1 * M2'
-                        @test rmul!(copy(A1), transpose(A2)) ≈ A1 * transpose(A2) ≈ M1 * transpose(M2)
-                        @test rdiv!(copy(A1), adjoint(A2)) ≈ A1 / A2' ≈ M1 / M2'
-                        @test rdiv!(copy(A1), transpose(A2)) ≈ A1 / transpose(A2) ≈ M1 / transpose(M2)
+                    if (check_uplo(!=, A1, A2) && eltype(A1) == eltype(A2) ∉ (Int, Bool) && !(A1 isa UnitUpperOrUnitLowerTriangular))
+                        @test rmul!(tricopy(A1), adjoint(A2)) ≈ A1 * A2' ≈ M1 * M2'
+                        @test rmul!(tricopy(A1), transpose(A2)) ≈ A1 * transpose(A2) ≈ M1 * transpose(M2)
+                        @test rdiv!(tricopy(A1), adjoint(A2)) ≈ A1 / A2' ≈ M1 / M2'
+                        @test rdiv!(tricopy(A1), transpose(A2)) ≈ A1 / transpose(A2) ≈ M1 / transpose(M2)
                     end
                 end
             end
@@ -441,10 +471,11 @@ function test_triangular(elty1_types)
                     continue
                 end
 
-                B = convert(Matrix{eltyB}, (eltype(A1) <: Complex ? real(A1) : A1) * fill(1.0, n, n))
+                B = eltyB == Bool ? rand(Bool, n, n) :
+                    convert(Matrix{eltyB}, (eltype(A1) <: Complex ? real(A1) : A1) * fill(1.0, n, n))
 
                 Tri = Tridiagonal(rand(eltype(B), n - 1), rand(eltype(B), n), rand(eltype(B), n - 1))
-                C = Matrix{promote_type(eltype(A1), eltype(B))}(undef, n, n)
+                C = Matrix{Base.promote_op(LinearAlgebra.matprod, eltype(A1), eltype(B))}(undef, n, n)
                 mul!(C, Tri, A1)
                 @test C ≈ Tri * M1
                 Tri = Tridiagonal(rand(eltype(B), n - 1), rand(eltype(B), n), rand(eltype(B), n - 1))
@@ -478,7 +509,7 @@ function test_triangular(elty1_types)
                 @test transpose(B) * transpose(A1) ≈ transpose(B) * transpose(M1)
                 @test B'A1' ≈ B'M1'
 
-                if eltype(B) == eltype(A1)
+                if eltype(B) == eltype(A1) != Bool # sums of Bools don't fit into Bool storage
                     Bsim = similar(B)
                     @test mul!(Bsim, A1, B) ≈ M1 * B
                     @test mul!(Bsim, A1, adjoint(B)) ≈ M1 * B'
@@ -521,6 +552,8 @@ function test_triangular(elty1_types)
                 @test_throws DimensionMismatch transpose(Ann) \ bm
                 if A1 isa UpperTriangular || A1 isa LowerTriangular
                     @test_throws SingularException ldiv!(t1(zeros(eltype(A1), n, n)), fill(eltype(B)(1), n))
+                    @test_throws SingularException ldiv!(t1(zeros(eltype(A1), n, n)), fill(eltype(B)(1), n, 2))
+                    @test_throws SingularException rdiv!(fill(eltype(B)(1), n, n), t1(zeros(eltype(A1), n, n)))
                 end
                 @test B / A1 ≈ B / M1
                 @test B / transpose(A1) ≈ B / transpose(M1)

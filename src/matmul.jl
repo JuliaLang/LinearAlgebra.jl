@@ -56,10 +56,9 @@ function (*)(A::StridedMaybeAdjOrTransMat{T}, x::StridedVector{S}) where {T<:Bla
     y = isconcretetype(TS) ? convert(AbstractVector{TS}, x) : x
     mul!(similar(x, TS, size(A,1)), A, y)
 end
-function (*)(A::AbstractMatrix{T}, x::AbstractVector{S}) where {T,S}
+function (*)(A::AbstractMatrix, x::AbstractVector)
     matmul_size_check(size(A), size(x))
-    TS = promote_op(matprod, T, S)
-    mul!(similar(x, TS, axes(A,1)), A, x)
+    mul!(matop_dest(*, A, x), A, x)
 end
 
 # these will throw a DimensionMismatch unless B has 1 row (or 1 col for transposed case):
@@ -68,22 +67,188 @@ function (*)(a::AbstractVector, B::AbstractMatrix)
     reshape(a, length(a), 1) * B
 end
 
+"""
+    LinearAlgebra.aliasparts(A) -> Tuple
+
+Return the arrays that `A` stores its data in, e.g., the diagonal of a `Diagonal`, the
+parent of a wrapper, or the arrays that make up a factorization or an `AbstractQ`.
+[`LinearAlgebra.deepmightalias`](@ref) compares them pairwise. The fallback returns `(A,)`.
+
+Matrix types, factorizations and other operators that consist of other arrays should define
+a method, so that the checks of in-place operations see the memory they share with other
+arrays.
+"""
+aliasparts(A) = (A,)
+aliasparts(A::Base.ReshapedArray) = aliasparts(parent(A)) # e.g. the bands of the adjoint of a complex Bidiagonal
+
+"""
+    LinearAlgebra.deepmightalias(A, B) -> Bool
+
+Return whether `A` and `B` might share memory. Like `Base.mightalias`, but applied pairwise
+to the arrays that `A` and `B` consist of, see [`LinearAlgebra.aliasparts`](@ref).
+`A` and `B` may also be factorizations or `AbstractQ`s.
+
+# Examples
+```jldoctest
+julia> M = zeros(3, 3);
+
+julia> Base.mightalias(Diagonal(view(M, :, 1)), view(M, :, 2))
+true
+
+julia> LinearAlgebra.deepmightalias(Diagonal(view(M, :, 1)), view(M, :, 2))
+false
+```
+"""
+deepmightalias(A, B) = _anymightalias(aliasparts(A), aliasparts(B))
+# recursion over the tuples rather than `any` with closures, whose calls are not inferred for
+# tuples of different array types
+_anymightalias(::Tuple{}, bs::Tuple) = false
+_anymightalias(as::Tuple, bs::Tuple) = _mightaliasany(first(as), bs) || _anymightalias(Base.tail(as), bs)
+_mightaliasany(a, ::Tuple{}) = false
+_mightaliasany(a, bs::Tuple) = _partsmightalias(a, first(bs)) || _mightaliasany(a, Base.tail(bs))
+
+_partsmightalias(a, b) = Base.mightalias(a, b) && !_disjointmemory(a, b)
+_disjointmemory(a, b) = false
+function _disjointmemory(a::StridedArray{T}, b::StridedArray{S}) where {T,S}
+    (isbitstype(T) && isbitstype(S)) || return false
+    alo, ahi = _memoryrange(a)
+    blo, bhi = _memoryrange(b)
+    return ahi < blo || bhi < alo
+end
+function _memoryrange(A::StridedArray{T}) where {T}
+    p = UInt(pointer(A))
+    lo = hi = p
+    for (n, s) in zip(size(A), strides(A))
+        d = (n - 1) * s * sizeof(T)
+        d < 0 ? (lo -= UInt(-d)) : (hi += UInt(d))
+    end
+    return lo, hi + UInt(sizeof(T) - 1)
+end
+
+# `mul!(C, A, B, α, β)` overwrites `C` while still reading `A` and `B`, so `C` must not share
+# memory with them. A factor that `mul!` applies in place, as `lmul!` and `rmul!` do, can
+# overwrite the other factor, though, so `C` may share memory with that other factor, unless
+# `C` is structured: the structured kernels assume that the output is not one of the factors.
+# The kernels see the other factor itself if it is `C` element by element. Otherwise, it is
+# copied into `C` first, which needs `β == 0` and its elements to be storable in `C`.
+@inline function check_mul_aliasing(C, A, B, α, β)
+    aliasA, aliasB = deepmightalias(C, A), deepmightalias(C, B)
+    if aliasA && (aliasB || !_mul_mayalias(C, A, _rmulinplace(A, B, α, β), β)) ||
+            aliasB && !_mul_mayalias(C, B, lmulinplace(A, α, β), β)
+        throw_mul_aliasing()
+    end
+    return nothing
+end
+@noinline throw_mul_aliasing() =
+    throw(ArgumentError("output array must not be aliased with an input array"))
+# whether `C` may share memory with the factor `X`, if the other factor is applied in place
+_mul_mayalias(C, X, inplace::Bool, β) = inplace && !_isstructured(C) && X isa AbstractArray &&
+    (_isinplace(C, X) || iszero(β) && promote_type(eltype(X), eltype(C)) === eltype(C))
+"""
+    LinearAlgebra.lmulinplace(A, α, β) -> Bool
+
+Return whether `mul!(C, A, B, α, β)` applies `A` to `B` in place, as `lmul!(A, B)` does, so
+that the output `C` may be `B`, e.g., in `mul!(B, UpperTriangular(A), B)`. The fallback
+returns `false`. LinearAlgebra's generic `mul!` method uses this to decide whether `C` may
+share memory with `B`.
+
+It is `true` for `Diagonal`, `Bidiagonal`, `Tridiagonal`, `SymTridiagonal` and `AbstractQ`,
+and for triangular matrices if `α == 1` and `β == 0`. A package that computes the products
+of its type through methods for the internal functions of LinearAlgebra's generic `mul!`
+method can define a method, if those products are correct when the output is the other factor.
+
+See also [`LinearAlgebra.rmulinplace`](@ref).
+
+# Examples
+```jldoctest
+julia> LinearAlgebra.lmulinplace(UpperTriangular([1.0 2; 0 3]), true, false)
+true
+
+julia> LinearAlgebra.lmulinplace(UpperTriangular([1.0 2; 0 3]), 2.0, 1.0)
+false
+
+julia> LinearAlgebra.lmulinplace([1.0 2; 3 4], true, false)
+false
+```
+"""
+lmulinplace(A, α, β) = false
+
+"""
+    LinearAlgebra.rmulinplace(B, α, β) -> Bool
+
+Return whether `mul!(C, A, B, α, β)` applies `B` to `A` in place, as `rmul!(A, B)` does, so
+that the output `C` may be `A`. The fallback returns `false`. It is `true` for `Diagonal`,
+`Bidiagonal` and `AbstractQ`, and for triangular matrices if `α == 1` and `β == 0`.
+
+See [`LinearAlgebra.lmulinplace`](@ref).
+"""
+rmulinplace(B, α, β) = false
+# whether `mul!(C, A, B, α, β)` applies `B` in place, given `A`
+_rmulinplace(A, B, α, β) = rmulinplace(B, α, β)
+@noinline function _mul_aliased!(C, A, B, α, β)
+    check_mul_aliasing(C, A, B, α, β)
+    return _mul!(C, _mul_operand(C, A), _mul_operand(C, B), α, β)
+end
+_mul_operand(C, X) = !deepmightalias(C, X) || _isinplace(C, X) ? X : copyto!(C, X)
+# whether the kernels assume that `C` is not one of the factors
+_isstructured(C) = false
+
+# A method checks the arrays it overwrites against those it only reads, unless the methods
+# it calls check the same arguments in full before anything is written. So kernels that
+# compute the output in loops or call BLAS or LAPACK check, and so do methods that overwrite
+# an argument first, e.g. to permute it, or that copy their result into it last: the error
+# comes before anything is overwritten, and a solve never overwrites the factorization.
+
+"""
+    LinearAlgebra.checkaliasing(Y, A)
+
+Throw an `ArgumentError` if `Y` might share memory with `A`, see
+[`LinearAlgebra.deepmightalias`](@ref). For in-place operations that overwrite `Y` while
+still reading `A`, e.g., `lmul!(A, Y)`, `ldiv!(A, Y)` or `ldiv!(Y, A, B)`.
+"""
+@inline function checkaliasing(Y, A)
+    deepmightalias(Y, A) && throw_inplace_aliasing()
+    return nothing
+end
+@noinline throw_inplace_aliasing() =
+    throw(ArgumentError("the array that is overwritten must not share memory with the other operand"))
+
+"""
+    LinearAlgebra.checkoverlap(Y, B)
+
+Throw an `ArgumentError` if `Y` might share memory with `B`, unless `Y` is `B` itself,
+element by element, e.g., `B` or `view(B, :, :)`. For operations that overwrite `Y` while
+reading `B` in an order that is correct if `Y` is `B`, as `ldiv!(Y, A, B)` does for a
+triangular `A`, but not if the two overlap otherwise.
+"""
+@inline function checkoverlap(Y, B)
+    !_isinplace(Y, B) && deepmightalias(Y, B) && throw_inplace_aliasing()
+    return nothing
+end
+# whether `Y` and `B` are the same array, element by element, e.g. `view(B, :, :)` and `B`
+_isinplace(Y, B) = Y === B
+_isinplace(Y::StridedArray{T,N}, B::StridedArray{T,N}) where {T,N} = Y === B ||
+    size(Y) == size(B) && strides(Y) == strides(B) && pointer(Y) == pointer(B)
+
 # Add a level of indirection and specialize _mul! to avoid ambiguities in mul!
-@inline mul!(y::AbstractVector, A::AbstractVecOrMat, x::AbstractVector,
-                alpha::Number, beta::Number) = _mul!(y, A, x, alpha, beta)
+@inline function mul!(y::AbstractVector, A::AbstractVecOrMat, x::AbstractVector,
+                alpha::Number, beta::Number)
+    (deepmightalias(y, A) || deepmightalias(y, x)) && return _mul_aliased!(y, A, x, alpha, beta)
+    _mul!(y, A, x, alpha, beta)
+end
 
 _mul!(y::AbstractVector, A::AbstractVecOrMat, x::AbstractVector,
                 alpha::Number, beta::Number) =
-    generic_matvecmul!(y, wrapper_char(A), _unwrap(A), x, alpha, beta)
+    mul!(y, wrapper_char(A), _unwrap(A), x, alpha, beta)
 # BLAS cases
 # equal eltypes
-generic_matvecmul!(y::StridedVector{T}, tA, A::StridedVecOrMat{T}, x::StridedVector{T},
+mul!(y::StridedVector{T}, tA, A::StridedVecOrMat{T}, x::StridedVector{T},
                 alpha::Number, beta::Number) where {T<:BlasFloat} =
     gemv!(y, tA, A, x, alpha, beta)
 
 # Real (possibly transposed) matrix times complex vector.
 # Multiply the matrix with the real and imaginary parts separately
-generic_matvecmul!(y::StridedVector{Complex{T}}, tA, A::StridedVecOrMat{T}, x::StridedVector{Complex{T}},
+mul!(y::StridedVector{Complex{T}}, tA, A::StridedVecOrMat{T}, x::StridedVector{Complex{T}},
                 alpha::Number, beta::Number) where {T<:BlasReal} =
     gemv!(y, tA, A, x, alpha, beta)
 
@@ -91,7 +256,7 @@ generic_matvecmul!(y::StridedVector{Complex{T}}, tA, A::StridedVecOrMat{T}, x::S
 # Reinterpret the matrix as a real matrix and do real matvec computation.
 # works only in cooperation with BLAS when A is untransposed (tA == 'N')
 # but that check is included in gemv! anyway
-generic_matvecmul!(y::StridedVector{Complex{T}}, tA, A::StridedVecOrMat{Complex{T}}, x::StridedVector{T},
+mul!(y::StridedVector{Complex{T}}, tA, A::StridedVecOrMat{Complex{T}}, x::StridedVector{T},
                 alpha::Number, beta::Number) where {T<:BlasReal} =
     gemv!(y, tA, A, x, alpha, beta)
 
@@ -119,19 +284,31 @@ julia> [1 1; 0 1] * [1 0; 1 1]
 mul(A::AbstractMatrix, B::AbstractMatrix) = _mul(A, B)
 function _mul(A::AbstractMatrix, B::AbstractMatrix)
     matmul_size_check(size(A), size(B))
-    TS = promote_op(matprod, eltype(A), eltype(B))
-    mul!(matprod_dest(A, B, TS), A, B)
+    postop_proc(*, mul!(matop_dest(*, A, B), A, B), A, B)
 end
 
 """
-    matprod_dest(A, B, T)
+    matop_dest(op, A, B)
 
-Return an appropriate `AbstractArray` with element type `T` that may be used to store the result of `A * B`.
+Return an appropriate `AbstractArray` that may be used to store the result of `op(A, B)`,
+where `op` is one of `*`, `/`, or `\\`.
 
-!!! compat
-    This function requires at least Julia 1.11
+!!! compat "Julia 1.14"
+    This function requires at least Julia 1.14.
 """
-matprod_dest(A, B, T) = similar(B, T, (size(A, 1), size(B, 2)))
+matop_dest(::typeof(\), A, B) = similar(B, promote_op(\, eltype(A), eltype(B)), size(B))
+matop_dest(::typeof(/), A, B) = similar(A, promote_op(/, eltype(A), eltype(B)), size(A))
+matop_dest(::typeof(*), A, B) = similar(B, promote_op(matprod, eltype(A), eltype(B)), (size(A, 1), size(B, 2)))
+matop_dest(::typeof(*), A, b::AbstractVector) = similar(b, promote_op(matprod, eltype(A), eltype(b)), axes(A, 1))
+
+const MulOrDiv = Union{typeof(*), typeof(\), typeof(/)}
+
+"""
+    postop_proc(op, C, A, B)
+
+Post-processing of `C`, which is assumed to be the result of `op(A, B)`.
+"""
+postop_proc(::MulOrDiv, C, _, _) = C
 
 # optimization for dispatching to BLAS, e.g. *(::Matrix{Float32}, ::Matrix{Float64})
 # but avoiding the case *(::Matrix{<:BlasComplex}, ::Matrix{<:BlasReal})
@@ -226,14 +403,14 @@ Base.muladd(x::TransposeAbsVec, A::AbstractMatrix, z::Union{Number, AbstractVecO
     transpose(muladd(transpose(A), transpose(x), transpose(z)))
 
 function Base.muladd(A::StridedMaybeAdjOrTransMat{<:Number}, y::AbstractVector{<:Number}, z::Union{Number, AbstractVector})
-    T = promote_type(eltype(A), eltype(y), eltype(z))
+    T = promote_type(_matprod_type(A, y), eltype(z))
     C = similar(A, T, axes(A,1))
     C .= z
     mul!(C, A, y, true, true)
 end
 
 function Base.muladd(A::StridedMaybeAdjOrTransMat{<:Number}, B::StridedMaybeAdjOrTransMat{<:Number}, z::Union{Number, AbstractVecOrMat})
-    T = promote_type(eltype(A), eltype(B), eltype(z))
+    T = promote_type(_matprod_type(A, B), eltype(z))
     C = similar(A, T, axes(A,1), axes(B,2))
     C .= z
     mul!(C, A, B, true, true)
@@ -244,7 +421,12 @@ end
 
 Calculates the matrix-matrix or matrix-vector product ``A B`` and stores the result in `Y`,
 overwriting the existing value of `Y`. Note that `Y` must not be aliased with either `A` or
-`B`.
+`B`; an `ArgumentError` is thrown if `Base.mightalias` detects that they share memory.
+As an exception, if one factor is triangular, `Diagonal`, `Bidiagonal` or an `AbstractQ`, or
+if `A` is `Tridiagonal` or `SymTridiagonal`, the other factor may share memory with `Y`,
+unless `Y` is a structured matrix: as in [`lmul!`](@ref) and [`rmul!`](@ref), it may be `Y`
+itself, e.g., `mul!(B, UpperTriangular(A), B)`, and otherwise it is copied into `Y` first,
+which requires that its elements can be stored in `Y`.
 
 # Examples
 ```jldoctest
@@ -274,7 +456,12 @@ mul!(C, A, B) = mul!(C, A, B, true, false)
 
 Combined inplace matrix-matrix or matrix-vector multiply-add ``A B α + C β``.
 The result is stored in `C` by overwriting it.  Note that `C` must not be
-aliased with either `A` or `B`.
+aliased with either `A` or `B`; an `ArgumentError` is thrown if `Base.mightalias`
+detects that they share memory. As an exception, if one factor is `Diagonal` or
+`Bidiagonal`, if `A` is `Tridiagonal` or `SymTridiagonal`, or if one factor is triangular
+and `α == 1` and `β == 0`, the other factor may be `C` itself, unless `C` is a structured
+matrix. If `β == 0`, it may also share memory with `C` otherwise, as it is then copied
+into `C` first, provided that its elements can be stored in `C`.
 
 !!! compat "Julia 1.3"
     Five-argument `mul!` requires at least Julia 1.3.
@@ -299,7 +486,10 @@ julia> C == A * B * α + C_original * β
 true
 ```
 """
-@inline mul!(C::AbstractMatrix, A::AbstractVecOrMat, B::AbstractVecOrMat, α::Number, β::Number) = _mul!(C, A, B, α, β)
+@inline function mul!(C::AbstractMatrix, A::AbstractVecOrMat, B::AbstractVecOrMat, α::Number, β::Number)
+    (deepmightalias(C, A) || deepmightalias(C, B)) && return _mul_aliased!(C, A, B, α, β)
+    _mul!(C, A, B, α, β)
+end
 # Add a level of indirection and specialize _mul! to avoid ambiguities in mul!
 module BlasFlag
 @enum BlasFunction SYRK HERK GEMM SYMM HEMM NONE
@@ -309,15 +499,15 @@ end
 @inline function _mul!(C::AbstractMatrix, A::AbstractVecOrMat, B::AbstractVecOrMat, α::Number, β::Number)
     tA = wrapper_char(A)
     tB = wrapper_char(B)
-    tA_uc = uppercase(tA)
-    tB_uc = uppercase(tB)
+    tA_uc = _uppercase(tA)
+    tB_uc = _uppercase(tB)
     isntc = wrapper_char_NTC(A) & wrapper_char_NTC(B)
     blasfn = if isntc
         if (tA_uc == 'T' && tB_uc == 'N') || (tA_uc == 'N' && tB_uc == 'T')
             BlasFlag.SYRK
         elseif (tA_uc == 'C' && tB_uc == 'N') || (tA_uc == 'N' && tB_uc == 'C')
             BlasFlag.HERK
-        else isntc
+        else
             BlasFlag.GEMM
         end
     else
@@ -344,10 +534,7 @@ end
 # this indirection allows is to specialize on the types of the wrappers of A and B to some extent,
 # even though the wrappers are stripped off in mul!
 # By default, we ignore the wrapper info and forward the arguments to generic_matmatmul!
-function generic_matmatmul_wrapper!(C, tA, tB, A, B, α, β, @nospecialize(val))
-    generic_matmatmul!(C, tA, tB, A, B, α, β)
-end
-
+generic_matmatmul_wrapper!(C, tA, tB, A, B, α, β, @nospecialize(val)) = mul!(C, tA, tB, A, B, α, β)
 
 """
     rmul!(A, B)
@@ -472,9 +659,34 @@ end
     )
 end
 
-# We may inline the matmul2x2! and matmul3x3! calls for `α == true`
+# The generic kernels index with the axes of the arrays within `@inbounds` loops,
+# so matching sizes are not sufficient, and the axes must match. Since matching axes
+# imply matching sizes, this also subsumes `matmul_size_check`.
+function matmul_axes_check(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat)
+    # we use two `axes` calls in case of `AbstractVector`
+    if axes(A, 1) != axes(C, 1) || axes(A, 2) != axes(B, 1) || axes(B, 2) != axes(C, 2)
+        matmul_axes_check_error(C, A, B)
+    end
+    return nothing
+end
+@noinline function matmul_axes_check_error(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat)
+    # report incompatible sizes with the more descriptive error messages
+    matmul_size_check(size(C), size(A), size(B))
+    AxM, AxK = axes(A, 1), axes(A, 2)
+    BxK, BxN = axes(B, 1), axes(B, 2)
+    CxM, CxN = axes(C, 1), axes(C, 2)
+    if AxM != CxM
+        throw(DimensionMismatch(lazy"incompatible axes for matrix multiplication: the first axis of A, $AxM, does not match the first axis of the destination C, $CxM"))
+    elseif AxK != BxK
+        throw(DimensionMismatch(lazy"incompatible axes for matrix multiplication: the second axis of A, $AxK, does not match the first axis of B, $BxK"))
+    else
+        throw(DimensionMismatch(lazy"incompatible axes for matrix multiplication: the second axis of B, $BxN, does not match the second axis of the destination C, $CxN"))
+    end
+end
+
+# We may inline the matmul1x1!, matmul2x2! and matmul3x3! calls for `α == true`
 # to simplify the @stable_muladdmul branches
-function matmul2x2or3x3_nonzeroalpha!(C, tA, tB, A, B, α, β)
+function matmul_small_nonzeroalpha!(C, tA, tB, A, B, α, β)
     if size(C) == size(A) == size(B) == (2,2)
         matmul2x2!(C, tA, tB, A, B, α, β)
         return true
@@ -483,9 +695,13 @@ function matmul2x2or3x3_nonzeroalpha!(C, tA, tB, A, B, α, β)
         matmul3x3!(C, tA, tB, A, B, α, β)
         return true
     end
+    if length(C) == length(A) == length(B) == 1
+        matmul1x1!(C, tA, tB, A, B, α, β)
+        return true
+    end
     return false
 end
-function matmul2x2or3x3_nonzeroalpha!(C, tA, tB, A, B, α::Bool, β)
+function matmul_small_nonzeroalpha!(C, tA, tB, A, B, α::Bool, β)
     if size(C) == size(A) == size(B) == (2,2)
         Aelements, Belements = _matmul2x2_elements(C, tA, tB, A, B)
         @stable_muladdmul _modify2x2!(Aelements, Belements, C, MulAddMul(true, β))
@@ -496,10 +712,15 @@ function matmul2x2or3x3_nonzeroalpha!(C, tA, tB, A, B, α::Bool, β)
         @stable_muladdmul _modify3x3!(Aelements, Belements, C, MulAddMul(true, β))
         return true
     end
+    if length(C) == length(A) == length(B) == 1
+        A11, B11 = _matmul1x1_elements(C, tA, tB, A, B)
+        @stable_muladdmul _modify1x1!(A11, B11, C, MulAddMul(true, β))
+        return true
+    end
     return false
 end
 
-# THE one big BLAS dispatch. This is split into two methods to improve latency
+# THE one big BLAS dispatch. This is split into syrk/herk/gemm and symm/hemm/none methods to improve latency
 Base.@constprop :aggressive function generic_matmatmul_wrapper!(C::StridedMatrix{T}, tA, tB, A::StridedVecOrMat{T}, B::StridedVecOrMat{T},
                                     α::Number, β::Number, val::BlasFlag.SyrkHerkGemm) where {T<:Number}
     mA, nA = lapack_size(tA, A)
@@ -511,9 +732,15 @@ Base.@constprop :aggressive function generic_matmatmul_wrapper!(C::StridedMatrix
     _syrk_herk_gemm_wrapper!(C, tA, tB, A, B, α, β, val)
     return C
 end
+
+function generic_matmatmul_wrapper!(C::StridedVecOrMat{Complex{T}}, tA, tB, A::StridedVecOrMat{Complex{T}}, B::StridedVecOrMat{T},
+                    α::Number, β::Number, ::Val{BlasFlag.GEMM}) where {T<:BlasReal}
+    gemm_wrapper!(C, tA, tB, A, B, α, β)
+end
+
 Base.@constprop :aggressive function _syrk_herk_gemm_wrapper!(C, tA, tB, A, B, α, β, ::Val{BlasFlag.SYRK})
     if A === B
-        tA_uc = uppercase(tA) # potentially strip a WrapperChar
+        tA_uc = _uppercase(tA) # potentially strip a WrapperChar
         return syrk_wrapper!(C, tA_uc, A, α, β)
     else
         return gemm_wrapper!(C, tA, tB, A, B, α, β)
@@ -521,7 +748,7 @@ Base.@constprop :aggressive function _syrk_herk_gemm_wrapper!(C, tA, tB, A, B, �
 end
 Base.@constprop :aggressive function _syrk_herk_gemm_wrapper!(C, tA, tB, A, B, α, β, ::Val{BlasFlag.HERK})
     if A === B
-        tA_uc = uppercase(tA) # potentially strip a WrapperChar
+        tA_uc = _uppercase(tA) # potentially strip a WrapperChar
         return herk_wrapper!(C, tA_uc, A, α, β)
     else
         return gemm_wrapper!(C, tA, tB, A, B, α, β)
@@ -539,26 +766,25 @@ Base.@constprop :aggressive function generic_matmatmul_wrapper!(C::StridedMatrix
     if any(iszero, size(A)) || any(iszero, size(B)) || iszero(α)
         return _rmul_or_fill!(C, β)
     end
-    matmul2x2or3x3_nonzeroalpha!(C, tA, tB, A, B, α, β) && return C
+    matmul_small_nonzeroalpha!(C, tA, tB, A, B, α, β) && return C
     alpha, beta = promote(α, β, zero(T))
     blasfn = _valtypeparam(val)
-    if alpha isa Union{Bool,T} && beta isa Union{Bool,T} && blasfn ∈ (BlasFlag.SYMM, BlasFlag.HEMM)
-        _blasfn = blasfn
-        αβ = (alpha, beta)
+    if alpha isa T && beta isa T && blasfn ∈ (BlasFlag.SYMM, BlasFlag.HEMM) &&
+            stride(A, 1) == stride(B, 1) == stride(C, 1) == 1 &&
+            _fullstride2(A) && _fullstride2(B) && _fullstride2(C)
+        _symm_hemm_generic!(C, tA, tB, A, B, alpha, beta, Val(blasfn))
     else
-        _blasfn = BlasFlag.NONE
-        αβ = (α, β)
+        _symm_hemm_generic!(C, tA, tB, A, B, α, β, Val(BlasFlag.NONE))
     end
-    _symm_hemm_generic!(C, tA, tB, A, B, αβ..., Val(_blasfn))
     return C
 end
 Base.@constprop :aggressive function _lrchar_ulchar(tA, tB)
-    if uppercase(tA) == 'N'
+    if _uppercase(tA) == 'N'
         lrchar = 'R'
-        ulchar = isuppercase(tB) ? 'U' : 'L'
+        ulchar = _isuppercase(tB) ? 'U' : 'L'
     else
         lrchar = 'L'
-        ulchar = isuppercase(tA) ? 'U' : 'L'
+        ulchar = _isuppercase(tA) ? 'U' : 'L'
     end
     return lrchar, ulchar
 end
@@ -580,6 +806,24 @@ function _symm_hemm_generic!(C, tA, tB, A, B, alpha, beta, ::Val{BlasFlag.HEMM})
 end
 Base.@constprop :aggressive function _symm_hemm_generic!(C, tA, tB, A, B, alpha, beta, ::Val{BlasFlag.NONE})
     _generic_matmatmul!(C, wrap(A, tA), wrap(B, tB), alpha, beta)
+end
+# Symmetric/Hermitian matrices that can't be passed to BLAS, e.g. Symmetric(A) * B'.
+# We wrap the matrices in a method that is inlined into _mul!, where tA and tB are known.
+# This ensures that the wrapped matrices are concretely inferred, without relying on
+# the larger method above being inlined (JuliaLang/julia#53951)
+Base.@constprop :aggressive @inline function generic_matmatmul_wrapper!(C::StridedMatrix{T}, tA, tB, A::StridedVecOrMat{T}, B::StridedVecOrMat{T},
+                                    α::Number, β::Number, ::Val{BlasFlag.NONE}) where {T<:BlasFloat}
+    _generic_matmatmul_wrapped!(C, tA, tB, A, B, wrap(A, tA), wrap(B, tB), α, β)
+end
+function _generic_matmatmul_wrapped!(C, tA, tB, A, B, wA, wB, α, β)
+    mA, nA = lapack_size(tA, A)
+    mB, nB = lapack_size(tB, B)
+    matmul_size_check(size(C), (mA, nA), (mB, nB))
+    if any(iszero, size(A)) || any(iszero, size(B)) || iszero(α)
+        return _rmul_or_fill!(C, β)
+    end
+    matmul_small_nonzeroalpha!(C, tA, tB, A, B, α, β) && return C
+    return _generic_matmatmul!(C, wA, wB, α, β)
 end
 
 """
@@ -605,20 +849,20 @@ function generic_syrk!(C::StridedMatrix{T}, A::StridedVecOrMat{T}, conjugate::Bo
         aA_11 = abs2(A[1,1])
         fill!(UpperTriangular(C), zero(aA_11 + aA_11))
     end
-    iszero(α) && return C
+    (iszero(α) || isempty(A)) && return C
     @inbounds if !conjugate
         if aat
             for k ∈ 1:n, j ∈ 1:m
                 αA_jk = @stable_muladdmul MulAddMul(α, false)(A[j, k])
                 for i ∈ 1:j
-                    C[i, j] += A[i, k] * αA_jk
+                    C[i, j] = muladd(A[i, k], αA_jk, C[i, j])
                 end
             end
         else
             for j ∈ 1:n, i ∈ 1:j
                 temp = A[1, i] * A[1, j]
                 for k ∈ 2:m
-                    temp += A[k, i] * A[k, j]
+                    temp = muladd(A[k, i], A[k, j], temp)
                 end
                 C[i, j] += @stable_muladdmul MulAddMul(α, false)(temp)
             end
@@ -628,7 +872,7 @@ function generic_syrk!(C::StridedMatrix{T}, A::StridedVecOrMat{T}, conjugate::Bo
             for k ∈ 1:n, j ∈ 1:m
                 αA_jk_bar = @stable_muladdmul MulAddMul(α, false)(conj(A[j, k]))
                 for i ∈ 1:j-1
-                    C[i, j] += A[i, k] * αA_jk_bar
+                    C[i, j] = muladd(A[i, k], αA_jk_bar, C[i, j])
                 end
                 C[j, j] += @stable_muladdmul MulAddMul(α, false)(abs2(A[j, k]))
             end
@@ -637,7 +881,7 @@ function generic_syrk!(C::StridedMatrix{T}, A::StridedVecOrMat{T}, conjugate::Bo
                 for i ∈ 1:j-1
                     temp = conj(A[1, i]) * A[1, j]
                     for k ∈ 2:m
-                        temp += conj(A[k, i]) * A[k, j]
+                        temp = muladd(conj(A[k, i]), A[k, j], temp)
                     end
                     C[i, j] += @stable_muladdmul MulAddMul(α, false)(temp)
                 end
@@ -655,20 +899,12 @@ end
 # legacy method
 Base.@constprop :aggressive generic_matmatmul!(C::StridedMatrix{T}, tA, tB, A::StridedVecOrMat{T}, B::StridedVecOrMat{T},
         _add::MulAddMul = MulAddMul()) where {T<:BlasFloat} =
-    generic_matmatmul!(C, tA, tB, A, B, _add.alpha, _add.beta)
+    mul!(C, tA, tB, A, B, _add.alpha, _add.beta)
 
-function generic_matmatmul_wrapper!(C::StridedVecOrMat{Complex{T}}, tA, tB, A::StridedVecOrMat{Complex{T}}, B::StridedVecOrMat{T},
-                    α::Number, β::Number, ::Val{true}) where {T<:BlasReal}
-    gemm_wrapper!(C, tA, tB, A, B, α, β)
-end
-Base.@constprop :aggressive function generic_matmatmul_wrapper!(C::StridedVecOrMat{Complex{T}}, tA, tB, A::StridedVecOrMat{Complex{T}}, B::StridedVecOrMat{T},
-                    alpha::Number, beta::Number, ::Val{false}) where {T<:BlasReal}
-    _generic_matmatmul!(C, wrap(A, tA), wrap(B, tB), alpha, beta)
-end
 # legacy method
 Base.@constprop :aggressive generic_matmatmul!(C::StridedVecOrMat{Complex{T}}, tA, tB, A::StridedVecOrMat{Complex{T}}, B::StridedVecOrMat{T},
         _add::MulAddMul = MulAddMul()) where {T<:BlasReal} =
-    generic_matmatmul!(C, tA, tB, A, B, _add.alpha, _add.beta)
+    mul!(C, tA, tB, A, B, _add.alpha, _add.beta)
 
 # Supporting functions for matrix multiplication
 
@@ -681,7 +917,7 @@ Base.@constprop :aggressive generic_matmatmul!(C::StridedVecOrMat{Complex{T}}, t
             A[j,i] = conjugate ? adjoint(A[i,j]) : transpose(A[i,j])
         end
     elseif uplo == 'L'
-        for i = 1:n, j = (i+off):n
+        for j = 1:n, i = 1:(j-off)
             A[i,j] = conjugate ? adjoint(A[j,i]) : transpose(A[j,i])
         end
     else
@@ -704,15 +940,16 @@ Base.@constprop :aggressive function gemv!(y::StridedVector{T}, tA::AbstractChar
     mA == 0 && return y
     nA == 0 && return _rmul_or_fill!(y, β)
     alpha, beta = promote(α, β, zero(T))
-    tA_uc = uppercase(tA) # potentially convert a WrapperChar to a Char
-    if alpha isa Union{Bool,T} && beta isa Union{Bool,T} &&
-        stride(A, 1) == 1 && _fullstride2(A, abs) &&
-        !iszero(stride(x, 1)) && # We only check input's stride here.
+    tA_uc = _uppercase(tA) # potentially convert a WrapperChar to a Char
+    if alpha isa T && beta isa T &&
+            stride(A, 1) == 1 && _fullstride2(A, abs) &&
+            !iszero(stride(x, 1)) # We only check input's stride here.
         if tA_uc in ('N', 'T', 'C')
             return BLAS.gemv!(tA, alpha, A, x, beta, y)
-        elseif tA_uc == 'S'
+        # unlike gemv!, symv! and hemv! do not support a negative stride(A, 2)
+        elseif tA_uc == 'S' && _fullstride2(A)
             return BLAS.symv!(tA == 'S' ? 'U' : 'L', alpha, A, x, beta, y)
-        elseif tA_uc == 'H'
+        elseif tA_uc == 'H' && _fullstride2(A)
             return BLAS.hemv!(tA == 'H' ? 'U' : 'L', alpha, A, x, beta, y)
         end
     end
@@ -732,8 +969,8 @@ Base.@constprop :aggressive function gemv!(y::StridedVector{Complex{T}}, tA::Abs
     mA == 0 && return y
     nA == 0 && return _rmul_or_fill!(y, β)
     alpha, beta = promote(α, β, zero(T))
-    tA_uc = uppercase(tA) # potentially convert a WrapperChar to a Char
-    if alpha isa Union{Bool,T} && beta isa Union{Bool,T} &&
+    tA_uc = _uppercase(tA) # potentially convert a WrapperChar to a Char
+    if alpha isa T && beta isa T &&
             stride(A, 1) == 1 && _fullstride2(A, abs) &&
             stride(y, 1) == 1 && tA_uc == 'N' && # reinterpret-based optimization is valid only for contiguous `y`
             !iszero(stride(x, 1))
@@ -753,8 +990,8 @@ Base.@constprop :aggressive function gemv!(y::StridedVector{Complex{T}}, tA::Abs
     mA == 0 && return y
     nA == 0 && return _rmul_or_fill!(y, β)
     alpha, beta = promote(α, β, zero(T))
-    tA_uc = uppercase(tA) # potentially convert a WrapperChar to a Char
-    @views if alpha isa Union{Bool,T} && beta isa Union{Bool,T} &&
+    tA_uc = _uppercase(tA) # potentially convert a WrapperChar to a Char
+    @views if alpha isa T && beta isa T &&
             stride(A, 1) == 1 && _fullstride2(A, abs) &&
             !iszero(stride(x, 1)) && tA_uc in ('N', 'T', 'C')
         xfl = reinterpret(reshape, T, x) # Use reshape here.
@@ -776,7 +1013,7 @@ end
 Base.@constprop :aggressive function syrk_wrapper!(C::StridedMatrix{T}, tA::AbstractChar, A::StridedVecOrMat{T},
         α::Number, β::Number) where {T<:BlasFloat}
     nC = checksquare(C)
-    tA_uc = uppercase(tA) # potentially convert a WrapperChar to a Char
+    tA_uc = _uppercase(tA) # potentially convert a WrapperChar to a Char
     if tA_uc == 'T'
         (nA, mA) = size(A,1), size(A,2)
         tAt = 'N'
@@ -792,10 +1029,9 @@ Base.@constprop :aggressive function syrk_wrapper!(C::StridedMatrix{T}, tA::Abst
     # alternatively, make non-zero β a show-stopper for BLAS.syrk!
     if iszero(β) || issymmetric(C)
         alpha, beta = promote(α, β, zero(T))
-        if (alpha isa Union{Bool,T} &&
-                beta isa Union{Bool,T} &&
+        if alpha isa T && beta isa T &&
                 stride(A, 1) == stride(C, 1) == 1 &&
-                _fullstride2(A) && _fullstride2(C)) &&
+                _fullstride2(A) && _fullstride2(C) &&
                 max(nA, mA) ≥ 4
             BLAS.syrk!('U', tA, alpha, A, beta, C)
         else
@@ -807,14 +1043,17 @@ Base.@constprop :aggressive function syrk_wrapper!(C::StridedMatrix{T}, tA::Abst
 end
 Base.@constprop :aggressive function syrk_wrapper!(C::StridedMatrix{T}, tA::AbstractChar, A::StridedVecOrMat{T},
         α::Number, β::Number) where {T<:Number}
-
-    tA_uc = uppercase(tA) # potentially strip a WrapperChar
+    tA_uc = _uppercase(tA) # potentially strip a WrapperChar
     aat = (tA_uc == 'N')
     if T <: Union{Real,Complex} && (iszero(β) || issymmetric(C))
         return copytri!(generic_syrk!(C, A, false, aat, α, β), 'U')
+    else
+        if aat
+            return _generic_matmatmul!(C, A, transpose(A), α, β)
+        else
+            return _generic_matmatmul!(C, transpose(A), A, α, β)
+        end
     end
-    tAt = aat ? 'T' : 'N'
-    return _generic_matmatmul!(C, wrap(A, tA), wrap(A, tAt), α, β)
 end
 # legacy method
 syrk_wrapper!(C::StridedMatrix{T}, tA::AbstractChar, A::StridedVecOrMat{T}, _add::MulAddMul = MulAddMul()) where {T<:BlasFloat} =
@@ -826,7 +1065,7 @@ Base.@constprop :aggressive function herk_wrapper!(C::StridedMatrix{TC}, tA::Abs
         α::Number, β::Number) where {TC<:BlasComplex}
     T = real(TC)
     nC = checksquare(C)
-    tA_uc = uppercase(tA) # potentially convert a WrapperChar to a Char
+    tA_uc = _uppercase(tA) # potentially convert a WrapperChar to a Char
     if tA_uc == 'C'
         (nA, mA) = size(A,1), size(A,2)
         tAt = 'N'
@@ -855,14 +1094,17 @@ Base.@constprop :aggressive function herk_wrapper!(C::StridedMatrix{TC}, tA::Abs
 end
 Base.@constprop :aggressive function herk_wrapper!(C::StridedMatrix{T}, tA::AbstractChar, A::StridedVecOrMat{T},
         α::Number, β::Number) where {T<:Number}
-
-    tA_uc = uppercase(tA) # potentially strip a WrapperChar
+    tA_uc = _uppercase(tA) # potentially strip a WrapperChar
     aat = (tA_uc == 'N')
     if isreal(α) && isreal(β) && (iszero(β) || ishermitian(C))
         return copytri!(generic_syrk!(C, A, true, aat, α, β), 'U', true)
+    else
+        if aat
+            return _generic_matmatmul!(C, A, A', α, β)
+        else
+            return _generic_matmatmul!(C, A', A, α, β)
+        end
     end
-    tAt = aat ? 'C' : 'N'
-    return _generic_matmatmul!(C, wrap(A, tA), wrap(A, tAt), α, β)
 end
 # legacy method
 herk_wrapper!(C::Union{StridedMatrix{T}, StridedMatrix{Complex{T}}}, tA::AbstractChar, A::Union{StridedVecOrMat{T}, StridedVecOrMat{Complex{T}}},
@@ -879,7 +1121,7 @@ Base.@constprop :aggressive function gemm_wrapper(tA::AbstractChar, tB::Abstract
     C = similar(B, T, mA, nB)
     # We convert the chars to uppercase to potentially unwrap a WrapperChar,
     # and extract the char corresponding to the wrapper type
-    tA_uc, tB_uc = uppercase(tA), uppercase(tB)
+    tA_uc, tB_uc = _uppercase(tA), _uppercase(tB)
     # the map in all ensures constprop by acting on tA and tB individually, instead of looping over them.
     if all(map(in(('N', 'T', 'C')), (tA_uc, tB_uc)))
         gemm_wrapper!(C, tA, tB, A, B, true, false)
@@ -897,17 +1139,16 @@ Base.@constprop :aggressive function gemm_wrapper!(C::StridedVecOrMat{T}, tA::Ab
     mB, nB = lapack_size(tB, B)
 
     matmul_size_check(size(C), (mA, nA), (mB, nB))
-    matmul2x2or3x3_nonzeroalpha!(C, tA, tB, A, B, α, β) && return C
+    matmul_small_nonzeroalpha!(C, tA, tB, A, B, α, β) && return C
 
     if C === A || B === C
         throw(ArgumentError("output matrix must not be aliased with input matrix"))
     end
 
     alpha, beta = promote(α, β, zero(T))
-    if (alpha isa Union{Bool,T} &&
-            beta isa Union{Bool,T} &&
+    if alpha isa T && beta isa T &&
             stride(A, 1) == stride(B, 1) == stride(C, 1) == 1 &&
-            _fullstride2(A) && _fullstride2(B) && _fullstride2(C))
+            _fullstride2(A) && _fullstride2(B) && _fullstride2(C)
         return BLAS.gemm!(tA, tB, alpha, A, B, beta, C)
     end
     _generic_matmatmul!(C, wrap(A, tA), wrap(B, tB), α, β)
@@ -920,7 +1161,7 @@ gemm_wrapper!(C::StridedVecOrMat{T}, tA::AbstractChar, tB::AbstractChar,
 Base.@constprop :aggressive function gemm_wrapper!(C::StridedVecOrMat{T}, tA::AbstractChar, tB::AbstractChar,
                        A::StridedVecOrMat{T}, B::StridedVecOrMat{T},
                        α::Number, β::Number) where {T<:Number}
-    matmul2x2or3x3_nonzeroalpha!(C, tA, tB, A, B, α, β) && return C
+    matmul_small_nonzeroalpha!(C, tA, tB, A, B, α, β) && return C
     return _generic_matmatmul!(C, wrap(A, tA), wrap(B, tB), α, β)
 end
 
@@ -940,13 +1181,12 @@ Base.@constprop :aggressive function gemm_wrapper!(C::StridedVecOrMat{Complex{T}
 
     alpha, beta = promote(α, β, zero(T))
 
-    tA_uc = uppercase(tA) # potentially convert a WrapperChar to a Char
+    tA_uc = _uppercase(tA) # potentially convert a WrapperChar to a Char
 
     # Make-sure reinterpret-based optimization is BLAS-compatible.
-    if (alpha isa Union{Bool,T} &&
-            beta isa Union{Bool,T} &&
+    if alpha isa T && beta isa T &&
             stride(A, 1) == stride(B, 1) == stride(C, 1) == 1 &&
-            _fullstride2(A) && _fullstride2(B) && _fullstride2(C) && tA_uc == 'N')
+            _fullstride2(A) && _fullstride2(B) && _fullstride2(C) && tA_uc == 'N'
         BLAS.gemm!(tA, tB, alpha, reinterpret(T, A), B, beta, reinterpret(T, C))
         return C
     end
@@ -983,7 +1223,7 @@ parameters must satisfy `length(ir_dest) == length(ir_src)` and
 See also [`copy_transpose!`](@ref) and [`copy_adjoint!`](@ref).
 """
 function copyto!(B::AbstractVecOrMat, ir_dest::AbstractUnitRange{Int}, jr_dest::AbstractUnitRange{Int}, tM::AbstractChar, M::AbstractVecOrMat, ir_src::AbstractUnitRange{Int}, jr_src::AbstractUnitRange{Int})
-    tM_uc = uppercase(tM) # potentially convert a WrapperChar to a Char
+    tM_uc = _uppercase(tM) # potentially convert a WrapperChar to a Char
     if tM_uc == 'N'
         copyto!(B, ir_dest, jr_dest, M, ir_src, jr_src)
     elseif tM_uc == 'T'
@@ -1015,7 +1255,7 @@ range parameters must satisfy `length(ir_dest) == length(jr_src)` and
 See also [`copyto!`](@ref) and [`copy_adjoint!`](@ref).
 """
 function copy_transpose!(B::AbstractMatrix, ir_dest::AbstractUnitRange{Int}, jr_dest::AbstractUnitRange{Int}, tM::AbstractChar, M::AbstractVecOrMat, ir_src::AbstractUnitRange{Int}, jr_src::AbstractUnitRange{Int})
-    tM_uc = uppercase(tM) # potentially convert a WrapperChar to a Char
+    tM_uc = _uppercase(tM) # potentially convert a WrapperChar to a Char
     if tM_uc == 'N'
         copy_transpose!(B, ir_dest, jr_dest, M, ir_src, jr_src)
     else
@@ -1033,10 +1273,31 @@ end
 
 # legacy method, retained for backward compatibility
 generic_matvecmul!(C::AbstractVector, tA, A::AbstractVecOrMat, B::AbstractVector, _add::MulAddMul = MulAddMul()) =
-    generic_matvecmul!(C, tA, A, B, _add.alpha, _add.beta)
-@inline function generic_matvecmul!(C::AbstractVector, tA, A::AbstractVecOrMat, B::AbstractVector,
+    mul!(C, tA, A, B, _add.alpha, _add.beta)
+
+"""
+    mul!(c::AbstractVector, tA, A::AbstractVecOrMat, b::AbstractVector, α::Number, β::Number)
+
+Calculates the combined matrix-vector multiply-add ``A b α + c β`` (`tA == 'N'`),
+``A^⊤ b α + c β`` (`tA == 'T'`), or ``A' b α + c β`` (`tA == 'C'`).
+The result is stored in `c` by overwriting it.  Note that `c` must not be
+aliased with either `A` or `b`.
+
+This is an abstraction layer below 5-arg [`mul!`](@ref) used to dispatch on storage types.
+Packages that provide their own storage type are advised to overload this method signature
+instead of 5-arg `mul!`.
+
+!!! compat "Julia 1.13"
+    This method requires at least Julia 1.13 and supersedes the non-public `generic_matvecmul!`
+    method with the same signature.
+"""
+mul!(C::AbstractVector, tA, A::AbstractVecOrMat, B::AbstractVector, alpha::Number, beta::Number) =
+    generic_matvecmul!(C, tA, A, B, alpha, beta)
+
+# indirection to avoid breakage of packages
+Base.@constprop :aggressive function generic_matvecmul!(C::AbstractVector, tA, A::AbstractVecOrMat, B::AbstractVector,
                                     alpha::Number, beta::Number)
-    tA_uc = uppercase(tA) # potentially convert a WrapperChar to a Char
+    tA_uc = _uppercase(tA) # potentially convert a WrapperChar to a Char
     Anew, ta = tA_uc in ('S', 'H') ? (wrap(A, tA), oftype(tA, 'N')) : (A, tA)
     return _generic_matvecmul!(C, ta, Anew, B, alpha, beta)
 end
@@ -1056,9 +1317,10 @@ function __generic_matvecmul!(f::F, C::AbstractVector, A::AbstractVecOrMat, B::A
             for k = eachindex(C)
                 aoffs = (k-1)*Astride
                 firstterm = f(A[aoffs + 1]) * B[1]
-                s = zero(firstterm + firstterm)
-                for i = eachindex(B)
-                    s += f(A[aoffs+i]) * B[i]
+                z = zero(firstterm + firstterm)
+                s = convert(promote_type(eltype(C), typeof(z)), z)
+                for i in nonzeroinds(B)
+                    s = muladd(f(A[aoffs+i]), B[i], s)
                 end
                 @stable_muladdmul _modify!(MulAddMul(alpha,beta), s, C, k)
             end
@@ -1075,15 +1337,16 @@ function __generic_matvecmul!(::typeof(identity), C::AbstractVector, A::Abstract
             elseif length(B) == 0
                 C[i] = zero(eltype(C))
             else
-                C[i] = zero(A[i]*B[1] + A[i]*B[1])
+                ci   = @stable_muladdmul MulAddMul(alpha,false)(A[i]*B[1])
+                C[i] = zero(ci + ci)
             end
         end
         if !iszero(alpha)
-            for k = eachindex(B)
+            for k in nonzeroinds(B)
                 aoffs = (k-1)*Astride
                 b = @stable_muladdmul MulAddMul(alpha,false)(B[k])
                 for i = eachindex(C)
-                    C[i] += A[aoffs + i] * b
+                    C[i] = muladd(A[aoffs + i], b, C[i])
                 end
             end
         end
@@ -1111,13 +1374,33 @@ function generic_matmatmul(tA, tB, A::AbstractVecOrMat{T}, B::AbstractMatrix{S})
     mA, nA = lapack_size(tA, A)
     mB, nB = lapack_size(tB, B)
     C = similar(B, promote_op(matprod, T, S), mA, nB)
-    generic_matmatmul!(C, tA, tB, A, B, true, false)
+    mul!(C, tA, tB, A, B, true, false)
 end
 
 # aggressive const prop makes mixed eltype mul!(C, A, B) invoke _generic_matmatmul! directly
 # legacy method
 Base.@constprop :aggressive generic_matmatmul!(C::AbstractVecOrMat, tA, tB, A::AbstractVecOrMat, B::AbstractVecOrMat, _add::MulAddMul = MulAddMul()) =
     _generic_matmatmul!(C, wrap(A, tA), wrap(B, tB), _add.alpha, _add.beta)
+
+"""
+    mul!(C::AbstractVecOrMat, tA, tB, A::AbstractVecOrMat, B::AbstractVecOrMat, α::Number, β::Number)
+
+Calculates the combined matrix-matrix multiply-add ``A B α + C β`` (`tA == 'N'`),
+``A^⊤ B α + C β`` (`tA == 'T'`), or ``A' B α + C β`` (`tA == 'C'`), with potential matrix
+transpositions of `B` corresponding to `tB`. The result is stored in `C` by overwriting it.  Note
+that `C` must not be aliased with either `A` or `B`.
+
+This is an abstraction layer below 5-arg [`mul!`](@ref). Packages that provide their own storage type
+are advised to overload this method instead of 5-arg `mul!`.
+
+!!! compat "Julia 1.13"
+    This method requires at least Julia 1.13 and supersedes the non-public `generic_matmatmul!`
+    method with the same signature.
+"""
+mul!(C::AbstractVecOrMat, tA, tB, A::AbstractVecOrMat, B::AbstractVecOrMat, alpha::Number, beta::Number) =
+    generic_matmatmul!(C, tA, tB, A, B, alpha, beta)
+
+# indirection via `generic_matmatmul!` to avoid breakage of packages
 Base.@constprop :aggressive generic_matmatmul!(C::AbstractVecOrMat, tA, tB, A::AbstractVecOrMat, B::AbstractVecOrMat, alpha::Number, beta::Number) =
     _generic_matmatmul!(C, wrap(A, tA), wrap(B, tB), alpha, beta)
 
@@ -1127,7 +1410,7 @@ _generic_matmatmul!(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMa
 
 @noinline function _generic_matmatmul!(C::AbstractVecOrMat{R}, A::AbstractVecOrMat, B::AbstractVecOrMat,
                              alpha::Number, beta::Number) where {R}
-    matmul_size_check(size(C), size(A), size(B))
+    matmul_axes_check(C, A, B)
     __generic_matmatmul!(C, A, B, alpha, beta, Val(isbitstype(R) && sizeof(R) ≤ 16))
     return C
 end
@@ -1146,18 +1429,18 @@ function _generic_matmatmul_nonadjtrans!(C, A, B, alpha, beta)
         b1 = firstindex(B, 1)
         for j in axes(C, 2)
             B_1j = B[b1, j]
-            for i in axes(C, 1)
-                C_ij = A[i, a1] * B_1j
+            for i in nzrows(C, j)
+                C_ij = @stable_muladdmul MulAddMul(alpha, false)(A[i, a1] * B_1j)
                 C[i,j] = zero(C_ij + C_ij)
             end
         end
     end
-    iszero(alpha) && return C
-    @inbounds for n in axes(B, 2), k in axes(B, 1)
+    (iszero(alpha) || isempty(A) || isempty(B)) && return C
+    @inbounds for n in axes(B, 2), k in nzrows(B, n)
         # Balpha = B[k,n] * alpha, but we skip the multiplication in case isone(alpha)
         Balpha = @stable_muladdmul MulAddMul(alpha, false)(B[k,n])
         !ismissing(Balpha) && iszero(Balpha) && continue
-        @simd for m in axes(A, 1)
+        @simd for m in nzrows(A, k)
             C[m,n] = muladd(A[m,k], Balpha, C[m,n])
         end
     end
@@ -1167,7 +1450,7 @@ function _generic_matmatmul_adjtrans!(C, A, B, alpha, beta)
     t = _wrapperop(A)
     pB = parent(B)
     pA = parent(A)
-    if (!iszero(beta) || isempty(A) || isempty(B)) # return C*beta
+    if (!iszero(beta) || isempty(A) || isempty(B))
         _rmul_or_fill!(C, beta)
     else # iszero(beta) && A and B are non-empty
         a1 = firstindex(pA, 1)
@@ -1175,26 +1458,23 @@ function _generic_matmatmul_adjtrans!(C, A, B, alpha, beta)
         for j in axes(C, 2)
             tB_1j = t(pB[j, b1])
             for i in axes(C, 1)
-                C_ij = t(pA[a1, i]) * tB_1j
+                C_ij = @stable_muladdmul MulAddMul(alpha, false)(t(pA[a1, i]) * tB_1j)
                 C[i,j] = zero(C_ij + C_ij)
             end
         end
     end
-    iszero(alpha) && return C
-    tmp = similar(C, axes(C, 2))
-    ci = firstindex(C, 1)
+    (iszero(alpha) || isempty(A) || isempty(B)) && return C
+    tmp = similar(C, promote_op(matprod, typeof(first(A)), typeof(first(B))), axes(C, 2))
     ta = t(alpha)
     if isone(ta)
-        for i in axes(A, 1)
-            mul!(tmp, pB, view(pA, :, i))
+        for ci in axes(C, 1)
+            mul!(tmp, pB, view(pA, :, ci))
             @views C[ci,:] .+= t.(tmp)
-            ci += 1
         end
     else
-        for i in axes(A, 1)
-            mul!(tmp, pB, view(pA, :, i))
+        for ci in axes(C, 1)
+            mul!(tmp, pB, view(pA, :, ci))
             @views C[ci,:] .+= t.(ta .* tmp)
-            ci += 1
         end
     end
     return C
@@ -1208,7 +1488,7 @@ function _generic_matmatmul_generic!(C, A, B, alpha, beta)
     @inbounds for i in axes(A, 1), j in axes(B, 2)
         z2 = zero(A[i, a1]*B[b1, j] + A[i, a1]*B[b1, j])
         Ctmp = convert(promote_type(eltype(C), typeof(z2)), z2)
-        @simd for k in axes(A, 2)
+        @simd for k in intersect(nzcols(A, i), nzrows(B, j))
             Ctmp = muladd(A[i, k], B[k, j], Ctmp)
         end
         @stable_muladdmul _modify!(MulAddMul(alpha,beta), Ctmp, C, (i,j))
@@ -1216,10 +1496,49 @@ function _generic_matmatmul_generic!(C, A, B, alpha, beta)
     C
 end
 
-# multiply 2x2 matrices
-function matmul2x2(tA, tB, A::AbstractMatrix{T}, B::AbstractMatrix{S}) where {T,S}
-    matmul2x2!(similar(B, promote_op(matprod, T, S), 2, 2), tA, tB, A, B)
+# multiply 1x1 matrices; vectors of length 1 are treated as 1x1 matrices
+
+# separate function with the core of matmul1x1! that doesn't depend on a MulAddMul
+function _matmul1x1_elements(C::AbstractVecOrMat, tA, tB, A::AbstractVecOrMat, B::AbstractVecOrMat)
+    require_one_based_indexing(C, A, B)
+    if C === A || B === C
+        throw(ArgumentError("output matrix must not be aliased with input matrix"))
+    end
+    if !(length(C) == length(A) == length(B) == 1)
+        throw(DimensionMismatch(lazy"expected 1x1 matrices, but got sizes $(size(C)), $(size(A)) and $(size(B))"))
+    end
+    __matmul1x1_elements(tA, A), __matmul1x1_elements(tB, B)
 end
+function __matmul1x1_elements(tA, A::AbstractVecOrMat)
+    @inbounds begin
+    tA_uc = _uppercase(tA) # possibly unwrap a WrapperChar
+    if tA_uc == 'N'
+        A11 = A[1]
+    elseif tA_uc == 'T'
+        A11 = copy(transpose(A[1]))
+    elseif tA_uc == 'C'
+        A11 = copy(A[1]')
+    elseif tA_uc == 'S'
+        A11 = symmetric(A[1], _isuppercase(tA) ? :U : :L)
+    elseif tA_uc == 'H'
+        A11 = hermitian(A[1], _isuppercase(tA) ? :U : :L)
+    end
+    end # inbounds
+    A11
+end
+
+function _modify1x1!(A11, B11, C, _add)
+    @inbounds _modify!(_add, A11*B11, C, 1)
+    C
+end
+function matmul1x1!(C::AbstractVecOrMat, tA, tB, A::AbstractVecOrMat, B::AbstractVecOrMat,
+                    α = true, β = false)
+    A11, B11 = _matmul1x1_elements(C, tA, tB, A, B)
+    @stable_muladdmul _modify1x1!(A11, B11, C, MulAddMul(α, β))
+    C
+end
+
+# multiply 2x2 matrices
 
 function __matmul_checks(C, A, B, sz)
     require_one_based_indexing(C, A, B)
@@ -1241,7 +1560,7 @@ function _matmul2x2_elements(C::AbstractMatrix, tA, tB, A::AbstractMatrix, B::Ab
 end
 function __matmul2x2_elements(tA, A::AbstractMatrix)
     @inbounds begin
-    tA_uc = uppercase(tA) # possibly unwrap a WrapperChar
+    tA_uc = _uppercase(tA) # possibly unwrap a WrapperChar
     if tA_uc == 'N'
         A11 = A[1,1]; A12 = A[1,2]; A21 = A[2,1]; A22 = A[2,2]
     elseif tA_uc == 'T'
@@ -1253,7 +1572,7 @@ function __matmul2x2_elements(tA, A::AbstractMatrix)
         A11 = copy(A[1,1]'); A12 = copy(A[2,1]')
         A21 = copy(A[1,2]'); A22 = copy(A[2,2]')
     elseif tA_uc == 'S'
-        if isuppercase(tA) # tA == 'S'
+        if _isuppercase(tA) # tA == 'S'
             A11 = symmetric(A[1,1], :U); A12 = A[1,2]
             A21 = copy(transpose(A[1,2])); A22 = symmetric(A[2,2], :U)
         else
@@ -1261,7 +1580,7 @@ function __matmul2x2_elements(tA, A::AbstractMatrix)
             A21 = A[2,1]; A22 = symmetric(A[2,2], :L)
         end
     elseif tA_uc == 'H'
-        if isuppercase(tA) # tA == 'H'
+        if _isuppercase(tA) # tA == 'H'
             A11 = hermitian(A[1,1], :U); A12 = A[1,2]
             A21 = copy(adjoint(A[1,2])); A22 = hermitian(A[2,2], :U)
         else # if tA == 'h'
@@ -1292,9 +1611,6 @@ function matmul2x2!(C::AbstractMatrix, tA, tB, A::AbstractMatrix, B::AbstractMat
 end
 
 # Multiply 3x3 matrices
-function matmul3x3(tA, tB, A::AbstractMatrix{T}, B::AbstractMatrix{S}) where {T,S}
-    matmul3x3!(similar(B, promote_op(matprod, T, S), 3, 3), tA, tB, A, B)
-end
 
 # separate function with the core of matmul3x3! that doesn't depend on a MulAddMul
 function _matmul3x3_elements(C::AbstractMatrix, tA, tB, A::AbstractMatrix, B::AbstractMatrix)
@@ -1303,7 +1619,7 @@ function _matmul3x3_elements(C::AbstractMatrix, tA, tB, A::AbstractMatrix, B::Ab
 end
 function __matmul3x3_elements(tA, A::AbstractMatrix)
     @inbounds begin
-    tA_uc = uppercase(tA) # possibly unwrap a WrapperChar
+    tA_uc = _uppercase(tA) # possibly unwrap a WrapperChar
     if tA_uc == 'N'
         A11 = A[1,1]; A12 = A[1,2]; A13 = A[1,3]
         A21 = A[2,1]; A22 = A[2,2]; A23 = A[2,3]
@@ -1319,7 +1635,7 @@ function __matmul3x3_elements(tA, A::AbstractMatrix)
         A21 = copy(A[1,2]'); A22 = copy(A[2,2]'); A23 = copy(A[3,2]')
         A31 = copy(A[1,3]'); A32 = copy(A[2,3]'); A33 = copy(A[3,3]')
     elseif tA_uc == 'S'
-        if isuppercase(tA) # tA == 'S'
+        if _isuppercase(tA) # tA == 'S'
             A11 = symmetric(A[1,1], :U); A12 = A[1,2]; A13 = A[1,3]
             A21 = copy(transpose(A[1,2])); A22 = symmetric(A[2,2], :U); A23 = A[2,3]
             A31 = copy(transpose(A[1,3])); A32 = copy(transpose(A[2,3])); A33 = symmetric(A[3,3], :U)
@@ -1329,7 +1645,7 @@ function __matmul3x3_elements(tA, A::AbstractMatrix)
             A31 = A[3,1]; A32 = A[3,2]; A33 = symmetric(A[3,3], :L)
         end
     elseif tA_uc == 'H'
-        if isuppercase(tA) # tA == 'H'
+        if _isuppercase(tA) # tA == 'H'
             A11 = hermitian(A[1,1], :U); A12 = A[1,2]; A13 = A[1,3]
             A21 = copy(adjoint(A[1,2])); A22 = hermitian(A[2,2], :U); A23 = A[2,3]
             A31 = copy(adjoint(A[1,3])); A32 = copy(adjoint(A[2,3])); A33 = hermitian(A[3,3], :U)
@@ -1431,10 +1747,14 @@ end
 
 mat_vec_scalar(A, x, γ) = A * (x * γ)  # fallback
 mat_vec_scalar(A::StridedMaybeAdjOrTransMat, x::StridedVector, γ) = _mat_vec_scalar(A, x, γ)
+mat_vec_scalar(A::StridedMatrix{Complex{T}}, x::StridedVector{T}, γ) where {T<:BlasReal} =
+    (A * x) * γ
+mat_vec_scalar(A::StridedMatrix{Complex{T}}, x::StridedVector{T}, γ::Real) where {T<:BlasReal} =
+    _mat_vec_scalar(A, x, γ)
 mat_vec_scalar(A::AdjOrTransAbsVec, x::StridedVector, γ) = (A * x) * γ
 
 function _mat_vec_scalar(A, x, γ)
-    T = promote_type(eltype(A), eltype(x), typeof(γ))
+    T = promote_op(*, promote_op(matprod, eltype(A), eltype(x)), typeof(γ))
     C = similar(A, T, axes(A,1))
     mul!(C, A, x, γ, false)
 end
@@ -1442,9 +1762,13 @@ end
 mat_mat_scalar(A, B, γ) = (A*B) * γ # fallback
 mat_mat_scalar(A::StridedMaybeAdjOrTransMat, B::StridedMaybeAdjOrTransMat, γ) =
     _mat_mat_scalar(A, B, γ)
+mat_mat_scalar(A::StridedMatrix{Complex{T}}, B::StridedMaybeAdjOrTransMat{T}, γ) where {T<:BlasReal} =
+    (A*B) * γ
+mat_mat_scalar(A::StridedMatrix{Complex{T}}, B::StridedMaybeAdjOrTransMat{T}, γ::Real) where {T<:BlasReal} =
+    _mat_mat_scalar(A, B, γ)
 
 function _mat_mat_scalar(A, B, γ)
-    T = promote_type(eltype(A), eltype(B), typeof(γ))
+    T = promote_op(*, promote_op(matprod, eltype(A), eltype(B)), typeof(γ))
     C = similar(A, T, axes(A,1), axes(B,2))
     mul!(C, A, B, γ, false)
 end

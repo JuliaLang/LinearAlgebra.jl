@@ -13,6 +13,12 @@ const TESTHELPERS = joinpath(TESTDIR, "testhelpers", "testhelpers.jl")
 isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 
 using Main.LinearAlgebraTestHelpers.Quaternions
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
+
+# parents of `Symmetric(A, uplo)` and `Hermitian(A, uplo)` for a Hermitian `A`, which hold the
+# entries of `B` where the wrapper ignores them, so that reading them shows
+symparent(A, B, uplo) = uplo == :U ? A + tril(B, -1) : A + triu(B, 1)
+hermparent(A, B, uplo) = symparent(A, B, uplo) + Diagonal(diag(B) .- real.(diag(B)))
 
 function unary_ops_tests(a, ca, tol; n=size(a, 1))
     @test inv(ca)*a ≈ Matrix(I, n, n)
@@ -61,7 +67,8 @@ end
     breal = randn(n,2)/2
     bimg  = randn(n,2)/2
 
-    for eltya in (Float32, Float64, ComplexF32, ComplexF64, BigFloat, Complex{BigFloat}, Quaternion{Float64}, Int)
+    for eltya in (Float64, ComplexF64, BigFloat, Complex{BigFloat}, Quaternion{Float64}, Int,
+                  (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
         a = if eltya == Int
             rand(1:7, n, n)
         elseif eltya <: Real
@@ -114,10 +121,10 @@ end
         @test all(x -> x ≈ √apos, cholesky(apos).factors)
 
         # Test cholesky with Symmetric/Hermitian upper/lower
-        apds  = Symmetric(apd)
-        apdsL = Symmetric(apd, :L)
-        apdh  = Hermitian(apd)
-        apdhL = Hermitian(apd, :L)
+        apds  = Symmetric(symparent(apd, a, :U))
+        apdsL = Symmetric(symparent(apd, a, :L), :L)
+        apdh  = Hermitian(hermparent(apd, a, :U))
+        apdhL = Hermitian(hermparent(apd, a, :L), :L)
         if eltya <: Real
             capds = cholesky(apds)
             unary_ops_tests(apds, capds, ε*κ*n)
@@ -166,7 +173,7 @@ end
             @test cpapd.P*cpapd.L*cpapd.U*cpapd.P' ≈ apd
         end
 
-        for eltyb in (Float32, Float64, ComplexF32, ComplexF64, Int)
+        for eltyb in (Float64, ComplexF64, Int, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
             b = if eltya <: Quaternion
                 convert(Matrix{eltya}, Quaternion.(breal, bimg, bimg, bimg))
             elseif eltyb == Int
@@ -279,8 +286,9 @@ end
                     A = randn(5,5)
                 end
                 A = convert(Matrix{eltya}, A'A)
-                @test Matrix(cholesky(A).L) ≈ Matrix(invoke(LinearAlgebra._chol!, Tuple{AbstractMatrix, Type{LowerTriangular}}, copy(A), LowerTriangular)[1])
-                @test Matrix(cholesky(A).U) ≈ Matrix(invoke(LinearAlgebra._chol!, Tuple{AbstractMatrix, Type{UpperTriangular}}, copy(A), UpperTriangular)[1])
+                R = randn(eltya, 5, 5)
+                @test Matrix(cholesky(A).L) ≈ Matrix(invoke(LinearAlgebra._chol!, Tuple{AbstractMatrix, Type{LowerTriangular}}, hermparent(A, R, :L), LowerTriangular)[1])
+                @test Matrix(cholesky(A).U) ≈ Matrix(invoke(LinearAlgebra._chol!, Tuple{AbstractMatrix, Type{UpperTriangular}}, hermparent(A, R, :U), UpperTriangular)[1])
             end
         end
     end
@@ -308,8 +316,9 @@ end
     A = T[1 2; 2 1]
     B = T[1 2; 0 1]
     C = T[2 0; 0 0]
+    HA = Hermitian(T[1 2; 7 1]) # == Hermitian(A)
     # check = (true|false)
-    for M in (A, Hermitian(A), B, C)
+    for M in (A, HA, B, C)
         @test_throws PosDefException cholesky(M)
         @test_throws PosDefException cholesky!(copy(M))
         @test_throws PosDefException cholesky(M; check = true)
@@ -317,7 +326,7 @@ end
         @test !issuccess(cholesky(M; check = false))
         @test !issuccess(cholesky!(copy(M); check = false))
     end
-    for M in (A, Hermitian(A)) # hermitian, but not semi-positive definite
+    for M in (A, HA) # hermitian, but not semi-positive definite
         @test_throws RankDeficientException cholesky(M, RowMaximum())
         @test_throws RankDeficientException cholesky!(copy(M), RowMaximum())
         @test_throws RankDeficientException cholesky(M, RowMaximum(); check = true)
@@ -363,6 +372,23 @@ end
     @test inv(cholesky(Diagonal(v)))::Diagonal ≈ Diagonal(1 ./ v)
 end
 
+@testset "lmul! and rmul! with Cholesky" begin
+    for T in (Float64, ComplexF64, BigFloat), uplo in (:U, :L)
+        A = T <: Complex ? T[4 1+im 0; 1-im 5 2im; 0 -2im 6] : T[4 1 0; 1 5 2; 0 2 6]
+        C = cholesky(Hermitian(A, uplo))
+        B = T[1 2; 3 4; 5 6]
+        b = T[1, 2, 3]
+        @test lmul!(C, copy(B)) ≈ A * B
+        @test lmul!(C, copy(b)) ≈ A * b
+        @test rmul!(copy(B'), C) ≈ B' * A
+        if T === Float64
+            @test (@allocated lmul!(C, B)) == 0
+            Bt = copy(B')
+            @test (@allocated rmul!(Bt, C)) == 0
+        end
+    end
+end
+
 struct WrappedVector{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -375,18 +401,51 @@ Base.setindex!(v::WrappedVector, val, i::Integer) = setindex!(v.data, val, i)
     A = complex.(randn(10,5), randn(10, 5))
     v = complex.(randn(5), randn(5))
     w = WrappedVector(v)
+    R = complex.(randn(5, 5), randn(5, 5))
     for uplo in (:U, :L)
         AcA = A'*A
         BcB = AcA + v*v'
         BcB = (BcB + BcB')/2
-        F = cholesky(Hermitian(AcA, uplo))
-        G = cholesky(Hermitian(BcB, uplo))
+        F = cholesky(Hermitian(hermparent(AcA, R, uplo), uplo))
+        G = cholesky(Hermitian(hermparent(BcB, R, uplo), uplo))
         @test getproperty(lowrankupdate(F, v), uplo) ≈ getproperty(G, uplo)
         @test getproperty(lowrankupdate(F, w), uplo) ≈ getproperty(G, uplo)
         @test_throws DimensionMismatch lowrankupdate(F, Vector{eltype(v)}(undef,length(v)+1))
         @test getproperty(lowrankdowndate(G, v), uplo) ≈ getproperty(F, uplo)
         @test getproperty(lowrankdowndate(G, w), uplo) ≈ getproperty(F, uplo)
         @test_throws DimensionMismatch lowrankdowndate(G, Vector{eltype(v)}(undef,length(v)+1))
+    end
+end
+
+@testset "cholesky up- and downdates with a matrix" begin
+    A = complex.(randn(10,5), randn(10, 5))
+    V = complex.(randn(5, 3), randn(5, 3))
+    R = complex.(randn(5, 5), randn(5, 5))
+    for uplo in (:U, :L)
+        AcA = Hermitian(hermparent(A'*A, R, uplo), uplo)
+        BcB = hermitianpart!(AcA + V*V', uplo)
+        F = cholesky(AcA)
+        G = cholesky(BcB)
+        # The stored factor; the other triangle of `factors` is undefined
+        factor(C) = getproperty(C, uplo)
+        @test factor(lowrankupdate(F, V)) ≈ factor(G)
+        @test factor(lowrankdowndate(G, V)) ≈ factor(F)
+        # The same as updating with one column after the other
+        @test factor(lowrankupdate(F, V)) == factor(foldl(lowrankupdate, eachcol(V); init=F))
+        @test factor(lowrankdowndate(G, V)) == factor(foldl(lowrankdowndate, eachcol(V); init=G))
+        # A single column is a vector
+        @test factor(lowrankupdate(F, V[:, 1:1])) == factor(lowrankupdate(F, V[:, 1]))
+        @test factor(lowrankdowndate(G, V[:, 1:1])) == factor(lowrankdowndate(G, V[:, 1]))
+        # In place, with `V` destroyed
+        C, W = copy(F), copy(V)
+        @test lowrankupdate!(C, W) === C
+        @test factor(C) ≈ factor(G)
+        @test lowrankdowndate!(C, W .= V) === C
+        @test factor(C) ≈ factor(F)
+        @test factor(lowrankupdate(F, similar(V, 5, 0))) == factor(F)
+        @test_throws DimensionMismatch lowrankupdate(F, similar(V, 6, 3))
+        @test_throws DimensionMismatch lowrankdowndate(G, similar(V, 6, 3))
+        @test_throws PosDefException lowrankdowndate(F, 10 .* V)
     end
 end
 
@@ -496,7 +555,7 @@ end
         Symmetric(SymTridiagonal(fill(T(2.0), 4), ones(3)), :U),
         Symmetric(SymTridiagonal(fill(T(2.0), 4), ones(3)), :L),
         Tridiagonal(ones(3), fill(T(2.0), 4), ones(3)),
-        Hermitian(Tridiagonal(ones(3), fill(T(2.0), 4), ones(3)), :U),
+        Hermitian(Tridiagonal(fill(-7.0, 3), fill(T(2.0), 4), ones(3)), :U),
         Hermitian(Bidiagonal(fill(T(2.0), 4), ones(3), :U), :U),
         Hermitian(Bidiagonal(fill(T(2.0), 4), ones(3), :U), :L),
         Hermitian(Bidiagonal(fill(T(2.0), 4), ones(3), :L), :L),
@@ -524,8 +583,8 @@ end
     C = cholesky(A)
     @test C.L * C.U ≈ A
     @test parent(C.U) isa Bidiagonal
-    A = Hermitian(Tridiagonal(Hermitian(B'B)), :L)
-    C = cholesky(A)
+    q = randn(Quaternion{Float64}, 4)
+    C = cholesky(Hermitian(Tridiagonal(A.dl, A.d + q .- real.(q), randn(Quaternion{Float64}, 3)), :L))
     @test C.L * C.U ≈ A
     @test parent(C.U) isa Bidiagonal
 end
@@ -598,6 +657,23 @@ end
     @test Matrix(cholesky(B)) ≈ B
     C = Hermitian(hcat([one(BigFloat) + im]), :L)
     @test Matrix(cholesky(C)) ≈ C
+end
+
+@testset "inverse of a generic Cholesky factorization is Hermitian" begin
+    A = Complex{BigFloat}[4 1+im 0; 1-im 3 2im; 0 -2im 5]
+    for uplo in (:U, :L), pivot in (NoPivot(), RowMaximum())
+        @test ishermitian(inv(cholesky(Hermitian(A, uplo), pivot)))
+    end
+end
+
+@testset "non-real diagonal of the parent of a quaternion Hermitian matrix" begin
+    Q(s, i = 0.0, j = 0.0, k = 0.0) = Quaternion(s, i, j, k)
+    b = Q(2.0, 0.0, 1.0)
+    M = [Q(4.0, 3.0) b; b' Q(6.0, 0.0, 0.0, 1.0)]
+    for uplo in (:U, :L)
+        U = cholesky(Hermitian(M, uplo)).U
+        @test U'U ≈ [Q(4.0) b; b' Q(6.0)]
+    end
 end
 
 @testset "constructing a Cholesky factor from a triangular matrix" begin
@@ -678,17 +754,15 @@ end
 @testset "diag" begin
     for T in (Float64, ComplexF64), k in (0, 1, -3), uplo in (:U, :L)
         A = randn(T, 100, 100)
-        P = Hermitian(A' * A, uplo)
-        C = cholesky(P)
-        @test diag(P, k) ≈ diag(C, k)
+        C = cholesky(Hermitian(hermparent(A' * A, A, uplo), uplo))
+        @test diag(A' * A, k) ≈ diag(C, k)
     end
 end
 
 @testset "cholesky_of_cholesky" begin
     for T in (Float64, ComplexF64), uplo in (:U, :L)
         A = randn(T, 100, 100)
-        P = Hermitian(A' * A, uplo)
-        C = cholesky(P)
+        C = cholesky(Hermitian(hermparent(A' * A, A, uplo), uplo))
         CC = cholesky(C)
         @test C == CC
     end
@@ -708,6 +782,62 @@ end
             B.L, B.U  # access once to ensure the accessor is compiled already
             @test (@allocated B.L) <= allowed_cost_of_overhead
             @test (@allocated B.U) <= allowed_cost_of_overhead
+        end
+    end
+end
+
+@testset "abstract eltypes are promoted according to the stored values (#287)" begin
+    A = Real[4 2; 2 big(3)]
+    C = cholesky(A)
+    @test C isa Cholesky{BigFloat}
+    @test C.U ≈ cholesky(BigFloat[4 2; 2 3]).U
+    @test cholesky(Real[4 2; 2 3f0]) isa Cholesky{Float32}
+    @test cholesky(Number[2 im; -im 2]).U ≈ cholesky(ComplexF64[2 im; -im 2]).U
+end
+
+@testset "generic Cholesky of an indefinite matrix, lower" begin
+    A = Hermitian(big.([3.0 5; 2 0]), :L)
+    C = cholesky(A; check = false)
+    @test !issuccess(C)
+    @test C.info == 2
+    @test_throws PosDefException cholesky(A)
+end
+
+@testset "CholeskyPivoted of empty matrix" begin
+    for T in (Float64, ComplexF64, BigFloat), uplo in (:U, :L), pivot in (NoPivot(), RowMaximum())
+        A = Hermitian(zeros(T, 0, 0), uplo)
+        F = cholesky(A, pivot)
+        @test issuccess(F)
+        pivot == RowMaximum() && @test rank(F) == 0
+        @test F \ T[] == T[]
+        @test_throws DimensionMismatch F \ ones(T, 1, 0)
+        @test T[;;] / F == T[;;]
+        @test_throws DimensionMismatch ones(T, 0, 1) / F
+        uplo == :U ? (@test F.U'F.U == A) : (@test F.L*F.L' == A)
+    end
+end
+
+@testset "pivoted cholesky of generic matrices with NaN pivots" begin
+    for uplo in (:U, :L)
+        # a NaN on the diagonal, and one off the diagonal only, which gives a NaN pivot later
+        for M in (BigFloat[4 1 0; 1 NaN 2; 0 2 9], BigFloat[4 1 0; 1 5 NaN; 0 NaN 9])
+            A = Hermitian(M, uplo)
+            F = cholesky(A, RowMaximum(); check=false)
+            @test !isposdef(F) && F.rank < 3
+            @test_throws RankDeficientException cholesky(A, RowMaximum())
+        end
+    end
+end
+
+@testset "issue #1922: NaN pivots" begin
+    for T in (Float64, ComplexF64), uplo in (:U, :L)
+        # a NaN on the diagonal, and one off the diagonal only, with the first NaN pivot
+        for (M, k) in ((T[4 1 0; 1 NaN 2; 0 2 9], 2), (T[4 1 0; 1 5 NaN; 0 NaN 9], 3))
+            A = Hermitian(M, uplo)
+            Ab = big.(A)
+            @test !isposdef(A) && !isposdef(Ab)
+            @test cholesky(A; check=false).info == cholesky(Ab; check=false).info == k
+            @test_throws PosDefException cholesky(A)
         end
     end
 end

@@ -35,7 +35,7 @@ struct TransposeFactorization{T,S<:Factorization} <: Factorization{T}
     parent::S
 end
 TransposeFactorization(F::Factorization) =
-    TransposeFactorization{Base.promote_op(adjoint,eltype(F)),typeof(F)}(F)
+    TransposeFactorization{Base.promote_op(transpose,eltype(F)),typeof(F)}(F)
 
 eltype(::Type{<:Factorization{T}}) where {T} = T
 size(F::AdjointFactorization) = reverse(size(parent(F)))
@@ -101,7 +101,8 @@ end
 convert(::Type{T}, f::T) where {T<:Factorization} = f
 convert(::Type{T}, f::Factorization) where {T<:Factorization} = T(f)::T
 
-convert(::Type{T}, f::Factorization) where {T<:AbstractArray} = T(f)::T
+# a factorization is not an array; use `Matrix(F)`, `Array(F)` or `AbstractMatrix(F)` instead
+@deprecate(convert(::Type{T}, f::Factorization) where {T<:AbstractArray}, T(f), false)
 
 ### General promotion rules
 Factorization{T}(F::Factorization{T}) where {T} = F
@@ -135,8 +136,7 @@ end
 
 function (\)(F::Factorization, B::AbstractVecOrMat)
     require_one_based_indexing(B)
-    TFB = typeof(oneunit(eltype(F)) \ oneunit(eltype(B)))
-    ldiv!(F, copy_similar(B, TFB))
+    ldiv!(F, copyto!(matop_dest(\, F, B), B))
 end
 (\)(F::TransposeFactorization, B::AbstractVecOrMat) = conj!(adjoint(F.parent) \ conj.(B))
 # With a real lhs and complex rhs with the same precision, we can reinterpret
@@ -154,6 +154,7 @@ end
     @invoke \(F::typeof(F), B::VecOrMat)
 
 function ldiv!(Y::AbstractVector, A::Factorization, B::AbstractVector)
+    checkaliasing(Y, A)
     require_one_based_indexing(Y, B)
     m, n = size(A)
     if m > n
@@ -165,6 +166,7 @@ function ldiv!(Y::AbstractVector, A::Factorization, B::AbstractVector)
     end
 end
 function ldiv!(Y::AbstractMatrix, A::Factorization, B::AbstractMatrix)
+    checkaliasing(Y, A)
     require_one_based_indexing(Y, B)
     m, n = size(A)
     if m > n
@@ -179,8 +181,7 @@ end
 
 function (/)(B::AbstractMatrix, F::Factorization)
     require_one_based_indexing(B)
-    TFB = typeof(oneunit(eltype(B)) / oneunit(eltype(F)))
-    rdiv!(copy_similar(B, TFB), F)
+    rdiv!(copyto!(matop_dest(/, B, F), B), F)
 end
 # reinterpretation trick for complex lhs and real factorization
 function (/)(B::Union{Matrix{Complex{T}},AdjOrTrans{Complex{T},Vector{Complex{T}}}}, F::Factorization{T}) where {T<:BlasReal}
@@ -200,3 +201,6 @@ end
 
 rdiv!(B::AbstractMatrix, A::TransposeFactorization) = transpose(ldiv!(A.parent, transpose(B)))
 rdiv!(B::AbstractMatrix, A::AdjointFactorization) = adjoint(ldiv!(A.parent, adjoint(B)))
+
+# the arrays the factorization is stored in, for the aliasing checks (see `deepmightalias`)
+aliasparts(F::Union{AdjointFactorization,TransposeFactorization}) = aliasparts(parent(F))

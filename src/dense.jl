@@ -5,8 +5,6 @@
 ## BLAS cutoff threshold constants
 
 #TODO const DOT_CUTOFF = 128
-const ASUM_CUTOFF = 32
-const NRM2_CUTOFF = 32
 
 # Generic cross-over constant based on benchmarking on a single thread with an i7 CPU @ 2.5GHz
 # L1 cache: 32K, L2 cache: 256K, L3 cache: 6144K
@@ -100,12 +98,6 @@ function norm(x::StridedVector{T}, rx::Union{UnitRange{TI},AbstractRange{TI}}) w
     end
     GC.@preserve x BLAS.nrm2(length(rx), pointer(x)+(first(rx)-1)*sizeof(T), step(rx))
 end
-
-norm1(x::Union{Array{T},StridedVector{T}}) where {T<:BlasReal} =
-    length(x) < ASUM_CUTOFF ? generic_norm1(x) : BLAS.asum(x)
-
-norm2(x::Union{Array{T},StridedVector{T}}) where {T<:BlasFloat} =
-    length(x) < NRM2_CUTOFF ? generic_norm2(x) : BLAS.nrm2(x)
 
 # Conservative assessment of types that have zero(T) defined for themselves
 """
@@ -423,7 +415,9 @@ end
 function diagm_container(size, kv::Pair{<:Integer,<:AbstractVector}...)
     T = promote_type(map(x -> eltype(x.second), kv)...)
     # For some type `T`, `zero(T)` is not a `T` and `zeros(T, ...)` fails.
-    U = promote_type(T, typeof(zero(T)))
+    # The type assertion helps inference when `T` is not a constant type: otherwise `U`
+    # is inferred as `Any` and `zeros(U, ...)` may also dispatch to `zeros(dims::Integer...)`.
+    U = promote_type(T, typeof(zero(T)))::Type
     return zeros(U, diagm_size(size, kv...)...)
 end
 diagm_container(size, kv::Pair{<:Integer,<:BitVector}...) =
@@ -464,9 +458,9 @@ function tr(A::StridedMatrix{T}) where T
     reduce(+, (A[i] for i in diagind(A, IndexStyle(A))))
 end
 
-_kronsize(A::AbstractMatrix, B::AbstractMatrix) = map(*, size(A), size(B))
-_kronsize(A::AbstractMatrix, B::AbstractVector) = (size(A, 1)*length(B), size(A, 2))
-_kronsize(A::AbstractVector, B::AbstractMatrix) = (length(A)*size(B, 1), size(B, 2))
+_kronsize(A::AbstractMatrix, B::AbstractMatrix) = map(checked_mul, size(A), size(B))
+_kronsize(A::AbstractMatrix, B::AbstractVector) = (checked_mul(size(A, 1), length(B)), size(A, 2))
+_kronsize(A::AbstractVector, B::AbstractMatrix) = (checked_mul(length(A), size(B, 1)), size(B, 2))
 
 """
     kron!(C, A, B)
@@ -482,7 +476,7 @@ function kron!(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat)
     _kron!(C, A, B)
 end
 function kron!(c::AbstractVector, a::AbstractVector, b::AbstractVector)
-    length(c) == length(a) * length(b) || throw(DimensionMismatch("kron!"))
+    length(c) == checked_mul(length(a), length(b)) || throw(DimensionMismatch("kron!"))
     m = firstindex(c)
     @inbounds for i in eachindex(a)
         ai = a[i]
@@ -581,7 +575,7 @@ function kron(A::AbstractVecOrMat{T}, B::AbstractVecOrMat{S}) where {T,S}
     return kron!(C, A, B)
 end
 function kron(a::AbstractVector{T}, b::AbstractVector{S}) where {T,S}
-    c = Vector{promote_op(*,T,S)}(undef, length(a)*length(b))
+    c = Vector{promote_op(*,T,S)}(undef, checked_mul(length(a), length(b)))
     return kron!(c, a, b)
 end
 kron(a::Number, b::Union{Number, AbstractVecOrMat}) = a * b
@@ -590,7 +584,14 @@ kron(a::AdjointAbsVec, b::AdjointAbsVec) = adjoint(kron(adjoint(a), adjoint(b)))
 kron(a::AdjOrTransAbsVec, b::AdjOrTransAbsVec) = transpose(kron(transpose(a), transpose(b)))
 
 # Matrix power
-(^)(A::AbstractMatrix, p::Integer) = p < 0 ? power_by_squaring(inv(A), -p) : power_by_squaring(A, p)
+function (^)(A::AbstractMatrix, p::Integer)
+    if p < 0
+        invA = inv(A) # prevents overflow with typemin(p)
+        return invA * power_by_squaring(invA, -(p+1))
+    else
+        return power_by_squaring(A, p)
+    end
+end
 function (^)(A::AbstractMatrix{T}, p::Integer) where T<:Integer
     # make sure that e.g. [1 1;1 0]^big(3)
     # gets promotes in a similar way as 2^big(3)
@@ -599,29 +600,37 @@ function (^)(A::AbstractMatrix{T}, p::Integer) where T<:Integer
 end
 function integerpow(A::AbstractMatrix{T}, p) where T
     TT = promote_op(^, T, typeof(p))
-    return (TT == T ? A : convert(AbstractMatrix{TT}, A))^Integer(p)
+    A2 = convert(AbstractMatrix{TT}, A)
+    if typemin(Int) ≤ p ≤ typemax(Int)
+        return A2^Int(p)
+    else
+        return A2^BigInt(p)
+    end
 end
 function schurpow(A::AbstractMatrix, p)
+    T = promote_op(^, eltype(A), typeof(p))
     if istriu(A)
+        cA = convert(AbstractMatrix{complex(float(T))}, A)
         # Integer part
-        retmat = A ^ floor(Integer, p)
+        retmat = integerpow(cA, floor(p))
         # Real part
         if p - floor(p) == 0.5
             # special case: A^0.5 === sqrt(A)
-            retmat = retmat * sqrt(A)
+            retmat = retmat * sqrt(cA)
         else
-            retmat = retmat * powm!(UpperTriangular(float.(A)), real(p - floor(p)))
+            retmat = retmat * powm!(UpperTriangular(copy(cA)), real(p - floor(p)))
         end
     else
-        S,Q,d = Schur{Complex}(schur(A))
+        rA = convert(AbstractMatrix{float(T)}, A)
+        S, Q, d = Schur{Complex}(schur(rA))
         # Integer part
-        R = S ^ floor(Integer, p)
+        R = integerpow(S, floor(p))
         # Real part
         if p - floor(p) == 0.5
             # special case: A^0.5 === sqrt(A)
             R = R * sqrt(S)
         else
-            R = R * powm!(UpperTriangular(float.(S)), real(p - floor(p)))
+            R = R * powm!(UpperTriangular(copy(S)), real(p - floor(p)))
         end
         retmat = Q * R * Q'
     end
@@ -637,7 +646,7 @@ function (^)(A::AbstractMatrix{T}, p::Real) where T
     checksquare(A)
     # Quicker return if A is diagonal
     if isdiag(A)
-        if T <: Real && any(<(0), diagview(A))
+        if T <: Real && !isinteger(p) && any(<(0), diagview(A))
             return applydiagonal(x -> complex(x)^p, A)
         else
             return applydiagonal(x -> x^p, A)
@@ -710,7 +719,7 @@ julia> exp(A)
  0.0      2.71828
 ```
 """
-exp(A::AbstractMatrix) = exp!(copy_similar(A, eigtype(eltype(A))))
+exp(A::AbstractMatrix) = exp!(copy_similar(A, _exp_eltype(A)))
 exp(A::AdjointAbsMat) = adjoint(exp(parent(A)))
 exp(A::TransposeAbsMat) = transpose(exp(parent(A)))
 
@@ -917,6 +926,70 @@ function exp!(A::StridedMatrix{T}) where T<:BlasFloat
     X
 end
 
+# matrices with elements that are not numbers, like matrices, are exponentiated as block
+# matrices, keeping their element type
+_exp_eltype(A::AbstractMatrix) = _valeltype(A) <: Number ? eigtype(A) : eltype(A)
+
+## Generic matrix exponential for element types not supported by LAPACK, including matrices
+## with matrix elements (block matrices): scaling and squaring with a diagonal Padé
+## approximant of a degree chosen for the precision of the elements, from Golub and Van Loan,
+## "Matrix Computations", 4th edition, 2013, Algorithm 9.3.1
+function exp!(A::AbstractMatrix)
+    require_one_based_indexing(A)
+    n = checksquare(A)
+    # the exponential of a diagonal matrix is that of its diagonal elements, which can be
+    # numbers or square blocks. Element types without an exp take the general path.
+    if isdiag(A) && hasmethod(exp, Tuple{eltype(A)})
+        for i in diagind(A, IndexStyle(A))
+            A[i] = exp(A[i])
+        end
+        return A
+    end
+    # scale A by 2^-s, so that its norm is at most 1/2. The Frobenius norm, which is also
+    # defined for block matrices, bounds the 2-norm.
+    nA = norm(A)
+    isfinite(nA) || throw(ArgumentError("matrix contains Infs or NaNs"))
+    R = typeof(nA)
+    s = nA > 1//2 ? ceil(Int, log2(2nA)) : 0
+    s > 0 && rmul!(A, inv(R(2)^s))
+    # the smallest degree q such that the bound 2^(3-2q) (q!)^2/((2q)!(2q+1)!) of the
+    # relative backward error of the Padé approximant is at most the machine precision
+    q = 1
+    bound = inv(R(6))
+    while bound > eps(R)
+        q += 1
+        bound /= 16 * (4R(q)^2 - 1)
+    end
+    # the numerator N = Σⱼ cⱼ Aʲ and denominator D = Σⱼ (-1)ʲ cⱼ Aʲ of the Padé approximant,
+    # with cⱼ = (2q-j)! q! / ((2q)! j! (q-j)!), starting from the identity with the element
+    # types (and block sizes) of A
+    eye() = [i == j ? one(A[i,j]) : zero(A[i,j]) for i in 1:n, j in 1:n]
+    N, D = eye(), eye()
+    X = copyto!(similar(N), A)
+    Y = similar(X)
+    c = one(R)
+    for j in 1:q
+        c *= R(q - j + 1) / R(j * (2q - j + 1))
+        if j > 1
+            X, Y = mul!(Y, X, A), X
+        end
+        cD = isodd(j) ? -c : c
+        for k in eachindex(N, D, X)
+            N[k] += c * X[k]
+            D[k] += cD * X[k]
+        end
+    end
+    # F = D \ N, overwriting N, and square it s times, reusing X as work space. As D is
+    # finite and close to the identity, it is nonsingular, and elimination without pivoting
+    # is stable for elements that are not numbers and can't be compared for pivoting.
+    pivot = eltype(D) <: Number ? RowMaximum() : NoPivot()
+    F, G = ldiv!(lu!(D, pivot; check = false), N), X
+    for _ in 1:s
+        F, G = mul!(G, F, F), F
+    end
+    return copyto!(A, F)
+end
+
 ## Swap rows i and j and columns i and j in X
 function rcswap!(i::Integer, j::Integer, X::AbstractMatrix{<:Number})
     for k = axes(X,1)
@@ -993,10 +1066,11 @@ function log(A::AbstractMatrix)
 end
 
 log(A::AdjointAbsMat) = adjoint(log(parent(A)))
+log(A::AdjointAbsMat{<:Real}) = transpose(log(parent(A)))
 log(A::TransposeAbsMat) = transpose(log(parent(A)))
 
 """
-    sqrt(A::AbstractMatrix)
+    sqrt(A::AbstractMatrix; check=true)
 
 If `A` has no negative real eigenvalues, compute the principal matrix square root of `A`,
 that is the unique matrix ``X`` with eigenvalues having positive real part such that
@@ -1015,6 +1089,8 @@ Björck-Hammarling method [^BH83], which computes the complex Schur form ([`schu
 and then the complex square root of the triangular factor.
 If a real square root exists, then an extension of this method [^H87] that computes the real
 Schur form and then the real square root of the quasi-triangular factor is instead used.
+
+When a non-Hermitian matrix has two or more null eigenvalues, the square root may not exist. In this case, and when the `check` flag is true, the algorithm will verify `X^2≈A` and throw an error if not.
 
 [^BH83]:
 
@@ -1043,7 +1119,7 @@ julia> sqrt(A)
 """
 sqrt(::AbstractMatrix)
 
-function sqrt(A::AbstractMatrix{T}) where {T<:Union{Real,Complex}}
+function sqrt(A::AbstractMatrix{T}; check::Bool=true) where {T<:Union{Real,Complex}}
     if checksquare(A) == 0
         return copy(float(A))
     elseif isdiag(A)
@@ -1053,33 +1129,34 @@ function sqrt(A::AbstractMatrix{T}) where {T<:Union{Real,Complex}}
             return applydiagonal(sqrt, A)
         end
     elseif ishermitian(A)
-        return _safe_parent(sqrt(Hermitian(A)))
+        return _safe_parent(sqrt(Hermitian(A); check))
     elseif istriu(A)
-        return triu!(parent(sqrt(UpperTriangular(A))))
+        return triu!(parent(sqrt(UpperTriangular(A); check)))
     elseif isreal(A)
         SchurF = schur(real(A))
         if istriu(SchurF.T)
-            sqrtA = SchurF.Z * sqrt(UpperTriangular(SchurF.T)) * SchurF.Z'
+            sqrtA = SchurF.Z * sqrt(UpperTriangular(SchurF.T); check) * SchurF.Z'
         else
             # real sqrt exists whenever no eigenvalues are negative
             is_sqrt_real = !any(x -> isreal(x) && real(x) < 0, SchurF.values)
             # sqrt_quasitriu uses LAPACK functions for non-triu inputs
             if typeof(sqrt(zero(T))) <: BlasFloat && is_sqrt_real
-                sqrtA = SchurF.Z * sqrt_quasitriu(SchurF.T) * SchurF.Z'
+                sqrtA = SchurF.Z * sqrt_quasitriu(SchurF.T, SchurF.values; check) * SchurF.Z'
             else
                 SchurS = Schur{Complex}(SchurF)
-                sqrtA = SchurS.Z * sqrt(UpperTriangular(SchurS.T)) * SchurS.Z'
+                sqrtA = SchurS.Z * sqrt(UpperTriangular(SchurS.T); check) * SchurS.Z'
             end
         end
         return eltype(A) <: Complex ? complex(sqrtA) : sqrtA
     else
         SchurF = schur(A)
-        return SchurF.vectors * sqrt(UpperTriangular(SchurF.T)) * SchurF.vectors'
+        return SchurF.vectors * sqrt(UpperTriangular(SchurF.T); check) * SchurF.vectors'
     end
 end
 
-sqrt(A::AdjointAbsMat) = adjoint(sqrt(parent(A)))
-sqrt(A::TransposeAbsMat) = transpose(sqrt(parent(A)))
+sqrt(A::AdjointAbsMat; check::Bool=true) = adjoint(sqrt(parent(A); check))
+sqrt(A::AdjointAbsMat{<:Real}; check::Bool=true) = transpose(sqrt(parent(A); check))
+sqrt(A::TransposeAbsMat; check::Bool=true) = transpose(sqrt(parent(A); check))
 
 """
     cbrt(A::AbstractMatrix{<:Real})
@@ -1146,7 +1223,6 @@ function inv(A::StridedMatrix{T}) where T
         Ai = tril!(parent(inv(LowerTriangular(A))))
     else
         Ai = inv!(lu(A))
-        Ai = convert(typeof(parent(Ai)), Ai)
     end
     return Ai
 end
@@ -1155,6 +1231,32 @@ end
 # otherwise, this performs an out-of-place broadcast
 @inline _broadcast!!(f, dest::StridedArray, args...) = broadcast!(f, dest, args...)
 @inline _broadcast!!(f, dest, args...) = broadcast(f, args...)
+
+"""
+    abs(A::AbstractMatrix)
+
+Compute the matrix absolute value `|A| = sqrt(A'A)`
+
+# Examples
+```jldoctest
+julia> A = [1.0 2.0; 3.0 4.0];
+
+julia> abs(A)
+2×2 Hermitian{Float64, Matrix{Float64}}:
+ 2.05798  2.40098
+ 2.40098  3.77297
+```
+"""
+function abs(A::AbstractMatrix{T}) where T
+    if isdiag(A)
+        f(x) = convert(AbstractMatrix{float(T)}, x) #preserves complexes and quaternions
+        return Hermitian(applydiagonal(f ∘ abs ∘ float, A))
+    elseif ishermitian(A)
+        return abs(Hermitian(A))
+    end
+    u, s, v = svd(A)
+    return Hermitian(v * Diagonal(s) * v')
+end
 
 """
     cos(A::AbstractMatrix)
@@ -1417,7 +1519,11 @@ julia> acos(cos([0.5 0.1; -0.2 0.3]))
 """
 function acos(A::AbstractMatrix)
     if isdiag(A)
-        return applydiagonal(acos, A)
+        if eltype(A) <: Real && any(x -> abs(x) > 1, diagview(A))
+            return applydiagonal(acos ∘ complex, A)
+        else
+            return applydiagonal(acos, A)
+        end
     elseif ishermitian(A)
         return _safe_parent(acos(Hermitian(A)))
     end
@@ -1449,7 +1555,11 @@ julia> asin(sin([0.5 0.1; -0.2 0.3]))
 """
 function asin(A::AbstractMatrix)
     if isdiag(A)
-        return applydiagonal(asin, A)
+        if eltype(A) <: Real && any(x -> abs(x) > 1, diagview(A))
+            return applydiagonal(asin ∘ complex, A)
+        else
+            return applydiagonal(asin, A)
+        end
     elseif ishermitian(A)
         asinHermA = asin(Hermitian(A))
         P = parent(asinHermA)
@@ -1509,7 +1619,11 @@ logarithmic formulas used to compute this function, see [^AH16_4].
 """
 function acosh(A::AbstractMatrix)
     if isdiag(A)
-        return applydiagonal(acosh, A)
+        if eltype(A) <: Real && any(<(1), diagview(A))
+            return applydiagonal(acosh ∘ complex, A)
+        else
+            return applydiagonal(acosh, A)
+        end
     elseif ishermitian(A)
         return _safe_parent(acosh(Hermitian(A)))
     end
@@ -1555,7 +1669,11 @@ logarithmic formulas used to compute this function, see [^AH16_6].
 """
 function atanh(A::AbstractMatrix)
     if isdiag(A)
-        return applydiagonal(atanh, A)
+        if eltype(A) <: Real && any(x -> abs(x) > 1, diagview(A))
+            return applydiagonal(atanh ∘ complex, A)
+        else
+            return applydiagonal(atanh, A)
+        end
     elseif ishermitian(A)
         return _safe_parent(atanh(Hermitian(A)))
     end
@@ -1609,17 +1727,18 @@ verify/rule out each property. It will short-circuit as soon as it can rule out
 symmetry/triangular structure. The return value can be reused for efficient solving
 of multiple systems. For example: `A=factorize(A); x=A\\b; y=A\\C`.
 
-| Properties of `A`          | type of factorization                          |
-|:---------------------------|:-----------------------------------------------|
+| Properties of `A`          | type of factorization                      |
+|:---------------------------|:-------------------------------------------|
 | Dense Symmetric/Hermitian  | Bunch-Kaufman (see [`bunchkaufman`](@ref)) |
-| Sparse Symmetric/Hermitian | LDLt (see [`ldlt`](@ref))      |
-| Triangular                 | Triangular                                     |
-| Diagonal                   | Diagonal                                       |
-| Bidiagonal                 | Bidiagonal                                     |
-| Tridiagonal                | LU (see [`lu`](@ref))            |
-| Symmetric real tridiagonal | LDLt (see [`ldlt`](@ref))      |
-| General square             | LU (see [`lu`](@ref))            |
-| General non-square         | QR (see [`qr`](@ref))            |
+| Sparse Symmetric/Hermitian | LDLt (see [`ldlt`](@ref))                  |
+| Triangular                 | Triangular                                 |
+| Diagonal                   | Diagonal                                   |
+| Bidiagonal                 | Bidiagonal                                 |
+| UniformScaling             | UniformScaling                             |
+| Tridiagonal                | LU (see [`lu`](@ref))                      |
+| Symmetric tridiagonal      | Pivoted LDLt (see [`ldlt`](@ref) and [`BunchPivot`](@ref)) |
+| General square             | LU (see [`lu`](@ref))                      |
+| General non-square         | QR (see [`qr`](@ref))                      |
 
 # Examples
 ```jldoctest
@@ -1662,10 +1781,11 @@ function factorize(A::AbstractMatrix{T}) where T
                 return Bidiagonal(diag(A), diag(A, 1), :U)
             end
             if utri1
-                # TODO: enable once a specialized, non-dense bunchkaufman method exists
-                # if (herm & (T <: Complex)) | sym
-                    # return bunchkaufman(SymTridiagonal(diag(A), diag(A, -1)))
-                # end
+                # A complex Hermitian (but not symmetric) matrix cannot be represented as a
+                # SymTridiagonal, which is complex symmetric, so it is factorized by LU.
+                if sym
+                    return ldlt(SymTridiagonal(diag(A), diag(A, -1)), BunchPivot())
+                end
                 return lu(Tridiagonal(diag(A, -1), diag(A), diag(A, 1)))
             end
         end
@@ -1752,7 +1872,7 @@ end
 ## Moore-Penrose pseudoinverse
 
 """
-    pinv(M; atol::Real=0, rtol::Real=atol>0 ? 0 : n*ϵ)
+    pinv(M; atol::Number=0, rtol::Real=atol>0 ? 0 : n*ϵ)
     pinv(M, rtol::Real) = pinv(M; rtol=rtol) # to be deprecated in Julia 2.0
 
 Computes the Moore-Penrose pseudoinverse.
@@ -1794,10 +1914,8 @@ julia> N = pinv(M)
   1.47287   -1.00775
  -0.930233   1.16279
 
-julia> M * N
-2×2 Matrix{Float64}:
- 1.0          -2.22045e-16
- 4.44089e-16   1.0
+julia> M * N ≈ I
+true
 ```
 
 [^pr1387]: PR 1387, "stable pinv least-squares", [LinearAlgebra.jl#1387](https://github.com/JuliaLang/LinearAlgebra.jl/pull/1387)
@@ -1808,9 +1926,10 @@ julia> M * N
 
 [^KY88]: Konstantinos Konstantinides and Kung Yao, "Statistical analysis of effective singular values in matrix rank determination", IEEE Transactions on Acoustics, Speech and Signal Processing, 36(5), 1988, 757-763. [doi:10.1109/29.1585](https://doi.org/10.1109/29.1585)
 """
-function pinv(A::AbstractMatrix{T}; atol::Real=0, rtol::Real = (eps(real(float(oneunit(T))))*min(size(A)...))*iszero(atol)) where T
+function pinv(A::AbstractMatrix{T}; atol::Number=zero(real(T)), rtol::Real = (eps(real(float(one(T))))*min(size(A)...))*iszero(atol)) where T
     m, n = size(A)
-    Tout = typeof(zero(T)/sqrt(oneunit(T) + oneunit(T)))
+    # inverse units of `T`, numeric type promoted as by a `sqrt` (Int -> Float64)
+    Tout = typeof(inv(oneunit(T)) / sqrt(one(T) + one(T)))
     if m == 0 || n == 0
         return similar(A, Tout, (n, m))
     end
@@ -1818,8 +1937,8 @@ function pinv(A::AbstractMatrix{T}; atol::Real=0, rtol::Real = (eps(real(float(o
         dA = diagview(A)
         maxabsA = maximum(abs, dA)
         tol = max(rtol * maxabsA, atol)
-        B = fill!(similar(A, Tout, (n, m)), 0)
-        diagview(B) .= (x -> abs(x) > tol ? pinv(x) : zero(x)).(dA)
+        B = fill!(similar(A, Tout, (n, m)), zero(Tout))
+        diagview(B) .= (x -> abs(x) > tol ? pinv(x) : zero(Tout)).(dA)
         return B
     end
     SVD         = svd(A)
@@ -1838,16 +1957,22 @@ end
 ## Basis for null space
 
 """
-    nullspace(M; atol::Real=0, rtol::Real=atol>0 ? 0 : n*ϵ)
+    nullspace(M; atol::Number=0, rtol::Real=atol>0 ? 0 : min(n,m)*ϵ)
     nullspace(M, rtol::Real) = nullspace(M; rtol=rtol) # to be deprecated in Julia 2.0
+    nullspace(S::SVD; atol::Number=0, rtol::Real=atol>0 ? 0 : min(n,m)*ϵ)
 
-Computes a basis for the nullspace of `M` by including the singular
+Computes a basis for the nullspace of `M` by returning the (orthonormal) singular
 vectors of `M` whose singular values have magnitudes smaller than `max(atol, rtol*σ₁)`,
 where `σ₁` is `M`'s largest singular value.
 
 By default, the relative tolerance `rtol` is `n*ϵ`, where `n`
 is the size of the smallest dimension of `M`, and `ϵ` is the [`eps`](@ref) of
 the element type of `M`.
+
+Instead of a matrix `M`, you can pass an [`SVD`](@ref) factorization object `S`,
+as is returned by the [`svd`](@ref) function. This is useful, for example, if you want to re-use
+an existing SVD result, or if you want to use lower-level `svd` options to have more control
+over the SVD algorithm.
 
 # Examples
 ```jldoctest
@@ -1858,6 +1983,12 @@ julia> M = [1 0 0; 0 1 0; 0 0 0]
  0  0  0
 
 julia> nullspace(M)
+3×1 Matrix{Float64}:
+ 0.0
+ 0.0
+ 1.0
+
+julia> nullspace(svd(M, alg=LinearAlgebra.QRIteration()))
 3×1 Matrix{Float64}:
  0.0
  0.0
@@ -1876,13 +2007,11 @@ julia> nullspace(M, atol=0.95)
  1.0
 ```
 """
-function nullspace(A::AbstractVecOrMat; atol::Real=0, rtol::Real = (min(size(A, 1), size(A, 2))*eps(real(float(oneunit(eltype(A))))))*iszero(atol))
+function nullspace(A::AbstractVecOrMat; atol::Number=zero(real(eltype(A))), rtol::Real = (min(size(A, 1), size(A, 2))*eps(real(float(one(eltype(A))))))*iszero(atol))
     m, n = size(A, 1), size(A, 2)
     (m == 0 || n == 0) && return Matrix{eigtype(eltype(A))}(I, n, n)
-    SVD = svd(A; full=true)
-    tol = max(atol, SVD.S[1]*rtol)
-    indstart = sum(s -> s .> tol, SVD.S) + 1
-    return copy((@view SVD.Vt[indstart:end,:])')
+    SVD = svd(A)
+    return nullspace(SVD; atol, rtol)
 end
 
 """
@@ -1899,7 +2028,7 @@ function cond(A::AbstractMatrix, p::Real=2)
         end
         v = svdvals(A)
         maxv = maximum(v)
-        return iszero(maxv) ? oftype(real(maxv), Inf) : maxv / minimum(v)
+        return iszero(maxv) ? oftype(real(maxv) / oneunit(real(maxv)), Inf) : maxv / minimum(v)
     elseif p == 1 || p == Inf
         checksquare(A)
         try
@@ -1907,7 +2036,8 @@ function cond(A::AbstractMatrix, p::Real=2)
             return opnorm(A, p)*opnorm(Ainv, p)
         catch e
             if isa(e, LAPACKException) || isa(e, SingularException)
-                return convert(float(real(eltype(A))), Inf)
+                x = oneunit(real(eltype(A)))
+                return oftype(float(x / x), Inf)
             else
                 rethrow()
             end
@@ -1954,6 +2084,7 @@ true
 """
 function sylvester(A::AbstractMatrix, B::AbstractMatrix, C::AbstractMatrix)
     T = promote_type(float(eltype(A)), float(eltype(B)), float(eltype(C)))
+    T <: BlasFloat || throw(ArgumentError(lazy"sylvester for eltype $T not supported."))
     return sylvester(copy_similar(A, T), copy_similar(B, T), copy_similar(C, T))
 end
 function sylvester(A::AbstractMatrix{T}, B::AbstractMatrix{T}, C::AbstractMatrix{T}) where {T<:BlasFloat}
@@ -2027,6 +2158,7 @@ true
 """
 function lyap(A::AbstractMatrix, C::AbstractMatrix)
     T = promote_type(float(eltype(A)), float(eltype(C)))
+    T <: BlasFloat || throw(ArgumentError(lazy"lyap for eltype $T not supported."))
     return lyap(copy_similar(A, T), copy_similar(C, T))
 end
 function lyap(A::AbstractMatrix{T}, C::AbstractMatrix{T}) where {T<:BlasFloat}

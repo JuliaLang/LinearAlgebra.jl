@@ -13,8 +13,13 @@ isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 using Main.LinearAlgebraTestHelpers.Quaternions
 using Main.LinearAlgebraTestHelpers.SizedArrays
 using Main.LinearAlgebraTestHelpers.ImmutableArrays
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 Random.seed!(1010)
+
+# dense counterparts of Symmetric(A, uplo) and Hermitian(A, uplo), built without the wrappers
+symdense(A, uplo) = uplo == :U ? triu(A) + transpose(triu(A, 1)) : tril(A) + transpose(tril(A, -1))
+hermdense(A, uplo) = (uplo == :U ? triu(A, 1) + triu(A, 1)' : tril(A, -1) + tril(A, -1)') + Diagonal(real(diag(A)))
 
 @testset "Pauli σ-matrices: $σ" for σ in map(Hermitian,
         Any[ [1 0; 0 1], [0 1; 1 0], [0 -im; im 0], [1 0; 0 -1] ])
@@ -27,33 +32,49 @@ end
 
 @testset "Hermitian matrix exponential/log" begin
     A1 = randn(4,4) + im*randn(4,4)
-    A2 = A1 + A1'
-    @test exp(A2) ≈ exp(Hermitian(A2))
-    @test cis(A2) ≈ cis(Hermitian(A2))
-    @test log(A2) ≈ log(Hermitian(A2))
+    A2 = hermdense(A1, :U)
+    @test exp(A2) ≈ exp(Hermitian(A1))
+    @test cis(A2) ≈ cis(Hermitian(A1))
+    @test log(A2) ≈ log(Hermitian(A1))
     A3 = A1 * A1' # posdef
-    @test exp(A3) ≈ exp(Hermitian(A3))
-    @test cis(A3) ≈ cis(Hermitian(A3))
-    @test log(A3) ≈ log(Hermitian(A3))
+    P3 = A3 + tril(A1, -1)
+    @test exp(A3) ≈ exp(Hermitian(P3))
+    @test cis(A3) ≈ cis(Hermitian(P3))
+    @test log(A3) ≈ log(Hermitian(P3))
 
     A1 = randn(4,4)
     A3 = A1 * A1'
-    A4 = A1 + transpose(A1)
-    @test exp(A4) ≈ exp(Symmetric(A4))
-    @test log(A3) ≈ log(Symmetric(A3))
-    @test log(A3) ≈ log(Hermitian(A3))
+    P3 = A3 + tril(A1, -1)
+    A4 = symdense(A1, :U)
+    @test exp(A4) ≈ exp(Symmetric(A1))
+    @test log(A3) ≈ log(Symmetric(P3))
+    @test log(A3) ≈ log(Hermitian(P3))
+end
+
+@testset "dense matrix functions of a Hermitian matrix are Hermitian" begin
+    A = ComplexF64[2 1+2im 3im; 1-2im -1 1+im; -3im 1-im 1]
+    P = ComplexF64[4 1+im 0; 1-im 3 2im; 0 -2im 5] # positive definite
+    for X in (sin(A), asin(A / 8), acosh(P + I), log(P), sincos(A)[1])
+        @test ishermitian(X)
+    end
 end
 
 @testset "Core functionality" begin
     n = 10
-    areal = randn(n,n)/2
-    aimg  = randn(n,n)/2
-    @testset for eltya in (Float32, Float64, ComplexF32, ComplexF64, BigFloat, Int)
-        a = eltya == Int ? rand(1:7, n, n) : convert(Matrix{eltya}, eltya <: Complex ? complex.(areal, aimg) : areal)
-        asym = transpose(a) + a                 # symmetric indefinite
-        aherm = a' + a                 # Hermitian indefinite
+    @testset for eltya in (Float64, ComplexF64, BigFloat,
+                           (@static COMPREHENSIVE ? (Float32, ComplexF32, Int) : ())...)
+        # `a` is neither symmetric nor Hermitian, and has nonreal diagonal entries if complex,
+        # so that the wrappers of `a` are compared with independently built dense matrices
+        a = eltya == Int ? rand(1:7, n, n) : randn(eltya, n, n)
+        asym   = symdense(a, :U)    # == Symmetric(a, :U), indefinite
+        asymL  = symdense(a, :L)    # == Symmetric(a, :L)
+        aherm  = hermdense(a, :U)   # == Hermitian(a, :U), indefinite
+        ahermL = hermdense(a, :L)   # == Hermitian(a, :L)
         apos  = a' * a                 # Hermitian positive definite
-        aposs = apos + transpose(apos)        # Symmetric positive definite
+        aposs = apos + transpose(apos) # Symmetric positive definite
+        # parents of the positive definite wrappers, with `a` in the triangle that is not read
+        ppos  = (U = apos + tril(a, -1), L = apos + triu(a, 1))
+        pposs = (U = aposs + tril(a, -1), L = aposs + triu(a, 1))
         ε = εa = eps(abs(float(one(eltya))))
 
         x = randn(n)
@@ -64,27 +85,27 @@ end
         b = eltya == Int ? rand(1:7, n, n) : convert(Matrix{eltya}, eltya <: Complex ? complex.(b, zeros(n,n)) : b)
         @testset "basic ops" begin
             @testset "constructor" begin
-                @test Symmetric(Symmetric(asym, :U))     === Symmetric(asym, :U)
-                @test Hermitian(Hermitian(aherm, :U))    === Hermitian(aherm, :U)
-                @test Symmetric(Symmetric(asym, :U), :U) === Symmetric(asym, :U)
-                @test Hermitian(Hermitian(aherm, :U), :U) === Hermitian(aherm, :U)
-                @test_throws ArgumentError Symmetric(Symmetric(asym, :U), :L)
-                @test_throws ArgumentError Hermitian(Hermitian(aherm, :U), :L)
+                @test Symmetric(Symmetric(a, :U))     === Symmetric(a, :U)
+                @test Hermitian(Hermitian(a, :U))     === Hermitian(a, :U)
+                @test Symmetric(Symmetric(a, :U), :U) === Symmetric(a, :U)
+                @test Hermitian(Hermitian(a, :U), :U) === Hermitian(a, :U)
+                @test_throws ArgumentError Symmetric(Symmetric(a, :U), :L)
+                @test_throws ArgumentError Hermitian(Hermitian(a, :U), :L)
 
-                @test_throws ArgumentError Symmetric(asym, :R)
-                @test_throws ArgumentError Hermitian(asym, :R)
+                @test_throws ArgumentError Symmetric(a, :R)
+                @test_throws ArgumentError Hermitian(a, :R)
 
-                @test_throws MethodError Symmetric{eltya,typeof(asym)}(asym, :L)
-                @test_throws MethodError Hermitian{eltya,typeof(aherm)}(aherm, :L)
+                @test_throws MethodError Symmetric{eltya,typeof(a)}(a, :L)
+                @test_throws MethodError Hermitian{eltya,typeof(a)}(a, :L)
 
                 # mixed cases with Hermitian/Symmetric
                 if eltya <: Real
-                    @test Symmetric(Hermitian(aherm, :U))     === Symmetric(aherm, :U)
-                    @test Hermitian(Symmetric(asym, :U))     === Hermitian(asym, :U)
-                    @test Symmetric(Hermitian(aherm, :U), :U) === Symmetric(aherm, :U)
-                    @test Hermitian(Symmetric(asym, :U), :U) === Hermitian(asym, :U)
-                    @test_throws ArgumentError Symmetric(Hermitian(aherm, :U), :L)
-                    @test_throws ArgumentError Hermitian(Symmetric(aherm, :U), :L)
+                    @test Symmetric(Hermitian(a, :U))     === Symmetric(a, :U)
+                    @test Hermitian(Symmetric(a, :U))     === Hermitian(a, :U)
+                    @test Symmetric(Hermitian(a, :U), :U) === Symmetric(a, :U)
+                    @test Hermitian(Symmetric(a, :U), :U) === Hermitian(a, :U)
+                    @test_throws ArgumentError Symmetric(Hermitian(a, :U), :L)
+                    @test_throws ArgumentError Hermitian(Symmetric(a, :U), :L)
                 end
             end
             @testset "diag" begin
@@ -99,78 +120,86 @@ end
                     @test !isdiag(Symmetric(B, uplo))
                     @test !isdiag(Hermitian(B, uplo))
                 end
+                for (uplo, S, H) in ((:U, asym, aherm), (:L, asymL, ahermL))
+                    @test diag(Symmetric(a, uplo)) == diag(S)
+                    @test diag(Hermitian(a, uplo)) == diag(H)
+                end
             end
             @testset "similar" begin
-                @test isa(similar(Symmetric(asym)), Symmetric{eltya})
-                @test isa(similar(Hermitian(aherm)), Hermitian{eltya})
-                @test isa(similar(Symmetric(asym), Int), Symmetric{Int})
-                @test isa(similar(Hermitian(aherm), Int), Hermitian{Int})
-                @test isa(similar(Symmetric(asym), (3,2)), Matrix{eltya})
-                @test isa(similar(Hermitian(aherm), (3,2)), Matrix{eltya})
-                @test isa(similar(Symmetric(asym), Int, (3,2)), Matrix{Int})
-                @test isa(similar(Hermitian(aherm), Int, (3,2)), Matrix{Int})
+                @test isa(similar(Symmetric(a)), Symmetric{eltya})
+                @test isa(similar(Hermitian(a)), Hermitian{eltya})
+                @test isa(similar(Symmetric(a), Int), Symmetric{Int})
+                @test isa(similar(Hermitian(a), Int), Hermitian{Int})
+                @test isa(similar(Symmetric(a), (3, 2)), Matrix{eltya})
+                @test isa(similar(Hermitian(a), (3, 2)), Matrix{eltya})
+                @test isa(similar(Symmetric(a), Int, (3, 2)), Matrix{Int})
+                @test isa(similar(Hermitian(a), Int, (3, 2)), Matrix{Int})
             end
 
             @testset "Array/Matrix constructor from Symmetric/Hermitian" begin
-                @test asym  == Matrix(Symmetric(asym))  == Array(Symmetric(asym))
-                @test aherm == Matrix(Hermitian(aherm)) == Array(Hermitian(aherm))
+                for (uplo, S, H) in ((:U, asym, aherm), (:L, asymL, ahermL))
+                    @test S == Matrix(Symmetric(a, uplo)) == Array(Symmetric(a, uplo))
+                    @test H == Matrix(Hermitian(a, uplo)) == Array(Hermitian(a, uplo))
+                end
             end
 
             @testset "parent" begin
-                @test asym === parent(Symmetric(asym))
-                @test aherm === parent(Hermitian(aherm))
+                @test a === parent(Symmetric(a))
+                @test a === parent(Hermitian(a))
             end
             # Unary minus for Symmetric/Hermitian matrices
             @testset "Unary minus for Symmetric/Hermitian matrices" begin
-                @test (-Symmetric(asym))::typeof(Symmetric(asym)) == -asym
-                @test (-Hermitian(aherm))::typeof(Hermitian(aherm)) == -aherm
+                @test (-Symmetric(a))::typeof(Symmetric(a)) == -asym
+                @test (-Hermitian(a))::typeof(Hermitian(a)) == -aherm
                 @test (-Symmetric([true true; false false]))::Symmetric{Int,Matrix{Int}} == [-1 -1; -1 0]
                 @test (-Hermitian([true false; true false]))::Hermitian{Int,Matrix{Int}} == [-1 0; 0 0]
             end
 
             @testset "Addition and subtraction for Symmetric/Hermitian matrices" begin
                 for f in (+, -)
-                    @test (f(Symmetric(asym), Symmetric(aposs)))::typeof(Symmetric(asym)) == f(asym, aposs)
-                    @test (f(Hermitian(aherm), Hermitian(apos)))::typeof(Hermitian(aherm)) == f(aherm, apos)
-                    @test (f(Symmetric(real(asym)), Hermitian(aherm)))::typeof(Hermitian(aherm)) == f(real(asym), aherm)
-                    @test (f(Hermitian(aherm), Symmetric(real(asym))))::typeof(Hermitian(aherm)) == f(aherm, real(asym))
-                    @test (f(Symmetric(asym), Hermitian(aherm))) == f(asym, aherm)
-                    @test (f(Hermitian(aherm), Symmetric(asym))) == f(aherm, asym)
+                    @test (f(Symmetric(a), Symmetric(pposs.U)))::typeof(Symmetric(a)) == f(asym, aposs)
+                    @test (f(Hermitian(a), Hermitian(ppos.U)))::typeof(Hermitian(a)) == f(aherm, apos)
+                    @test (f(Symmetric(real(a)), Hermitian(a)))::typeof(Hermitian(a)) == f(real(asym), aherm)
+                    @test (f(Hermitian(a), Symmetric(real(a))))::typeof(Hermitian(a)) == f(aherm, real(asym))
+                    @test (f(Symmetric(a), Hermitian(a))) == f(asym, aherm)
+                    @test (f(Hermitian(a), Symmetric(a))) == f(aherm, asym)
                 end
             end
 
             @testset "getindex and unsafe_getindex" begin
-                @test aherm[1,1] == Hermitian(aherm)[1,1]
-                @test asym[1,1] == Symmetric(asym)[1,1]
-                @test Symmetric(asym)[1:2,1:2] == asym[1:2,1:2]
-                @test Hermitian(aherm)[1:2,1:2] == aherm[1:2,1:2]
+                @test Hermitian(a)[1, 1] == aherm[1, 1]
+                @test Symmetric(a)[1, 1] == asym[1, 1]
+                @test Hermitian(a)[2, 1] == aherm[2, 1]
+                @test Symmetric(a)[2, 1] == asym[2, 1]
+                @test Symmetric(a)[1:2, 1:2] == asym[1:2, 1:2]
+                @test Hermitian(a)[1:2, 1:2] == aherm[1:2, 1:2]
             end
 
             @testset "conversion" begin
-                @test Symmetric(asym) == convert(Symmetric,Symmetric(asym))
+                @test Symmetric(a) == convert(Symmetric, Symmetric(a))
                 if eltya <: Real
                     typs = [Float16,Float32,Float64]
                     for typ in typs
-                        @test Symmetric(convert(Matrix{typ},asym)) == convert(Symmetric{typ,Matrix{typ}},Symmetric(asym))
+                        @test convert(Matrix{typ}, asym) == convert(Symmetric{typ,Matrix{typ}}, Symmetric(a))
                     end
                 end
                 if eltya <: Complex
                     typs = [ComplexF32,ComplexF64]
                     for typ in typs
-                        @test Symmetric(convert(Matrix{typ},asym)) == convert(Symmetric{typ,Matrix{typ}},Symmetric(asym))
-                        @test Hermitian(convert(Matrix{typ},aherm)) == convert(Hermitian{typ,Matrix{typ}},Hermitian(aherm))
+                        @test convert(Matrix{typ}, asym) == convert(Symmetric{typ,Matrix{typ}}, Symmetric(a))
+                        @test convert(Matrix{typ}, aherm) == convert(Hermitian{typ,Matrix{typ}}, Hermitian(a))
                     end
                 end
-                @test Symmetric{eltya, Matrix{eltya}}(Symmetric(asym, :U)) === Symmetric(asym, :U)
-                @test Hermitian{eltya, Matrix{eltya}}(Hermitian(aherm, :U)) === Hermitian(aherm, :U)
+                @test Symmetric{eltya, Matrix{eltya}}(Symmetric(a, :U)) === Symmetric(a, :U)
+                @test Hermitian{eltya, Matrix{eltya}}(Hermitian(a, :U)) === Hermitian(a, :U)
             end
 
             @testset "issymmetric, ishermitian" begin
-                @test issymmetric(Symmetric(asym))
-                @test ishermitian(Hermitian(aherm))
+                @test issymmetric(Symmetric(a))
+                @test ishermitian(Hermitian(a))
                 if eltya <: Real
-                    @test ishermitian(Symmetric(asym))
-                    @test issymmetric(Hermitian(asym))
+                    @test ishermitian(Symmetric(a))
+                    @test issymmetric(Hermitian(a))
                 elseif eltya <: Complex
                     # test that zero imaginary component is
                     # handled properly
@@ -182,42 +211,44 @@ end
                 for (op, validks) in (
                         (triu, (-n + 1):(n + 1)),
                         (tril, (-n - 1):(n - 1)) )
-                    for di in validks
-                        @test op(Symmetric(asym), di) == op(asym, di)
-                        @test op(Hermitian(aherm), di) == op(aherm, di)
-                        @test op(Symmetric(asym, :L), di) == op(asym, di)
-                        @test op(Hermitian(aherm, :L), di) == op(aherm, di)
+                    for di in validks, (uplo, S, H) in ((:U, asym, aherm), (:L, asymL, ahermL))
+                        @test op(Symmetric(a, uplo), di) == op(S, di)
+                        @test op(Hermitian(a, uplo), di) == op(H, di)
                     end
                 end
             end
 
             @testset "transpose, adjoint" begin
-                S = Symmetric(asym)
-                H = Hermitian(aherm)
+                S = Symmetric(a)
+                H = Hermitian(a)
                 @test transpose(S) === S == asym
                 @test adjoint(H) === H == aherm
                 if eltya <: Real
                     @test adjoint(S) === S == asym
                     @test  transpose(H) === H == aherm
                 else
-                    @test adjoint(S) ==  Symmetric(conj(asym))
-                    @test transpose(H) ==  Hermitian(copy(transpose(aherm)))
+                    @test adjoint(S) == Symmetric(conj(a)) == adjoint(asym)
+                    @test transpose(H) == Hermitian(conj(a)) == transpose(aherm)
                 end
-                @test copy(adjoint(H)) == copy(aherm)
-                @test copy(transpose(S)) == copy(asym)
+                @test copy(adjoint(H)) == aherm
+                @test copy(transpose(S)) == asym
             end
 
             @testset "real, imag" begin
-                S = Symmetric(asym)
-                H = Hermitian(aherm)
+                S = Symmetric(a)
+                H = Hermitian(a)
                 @test issymmetric(real(S))
                 @test ishermitian(real(H))
+                @test real(S) == real(asym)
+                @test real(H) == real(aherm)
                 if eltya <: Real
                     @test real(S) === S == asym
                     @test real(H) === H == aherm
                 elseif eltya <: Complex
                     @test issymmetric(imag(S))
                     @test !ishermitian(imag(H))
+                    @test imag(S) == imag(asym)
+                    @test imag(H) == imag(aherm)
                 end
             end
 
@@ -225,42 +256,38 @@ end
 
         @testset "linalg unary ops" begin
             @testset "tr" begin
-                @test tr(asym) ≈ tr(Symmetric(asym))
-                @test tr(aherm) ≈ tr(Hermitian(aherm))
+                @test tr(asym) ≈ tr(Symmetric(a))
+                @test tr(aherm) ≈ tr(Hermitian(a))
             end
 
             @testset "isposdef[!]" begin
-                @test isposdef(Symmetric(asym))  == isposdef(asym)
-                @test isposdef(Symmetric(aposs)) == isposdef(aposs) == true
-                @test isposdef(Hermitian(aherm)) == isposdef(aherm)
-                @test isposdef(Hermitian(apos))  == isposdef(apos) == true
+                @test isposdef(Symmetric(a))       == isposdef(asym)
+                @test isposdef(Symmetric(pposs.U)) == isposdef(aposs) == true
+                @test isposdef(Hermitian(a))       == isposdef(aherm)
+                @test isposdef(Hermitian(ppos.U))  == isposdef(apos) == true
                 if eltya != Int #chol! won't work with Int
-                    @test isposdef!(Symmetric(copy(asym)))  == isposdef(asym)
-                    @test isposdef!(Symmetric(copy(aposs))) == isposdef(aposs) == true
-                    @test isposdef!(Hermitian(copy(aherm))) == isposdef(aherm)
-                    @test isposdef!(Hermitian(copy(apos)))  == isposdef(apos) == true
+                    @test isposdef!(Symmetric(copy(a)))       == isposdef(asym)
+                    @test isposdef!(Symmetric(copy(pposs.U))) == isposdef(aposs) == true
+                    @test isposdef!(Hermitian(copy(a)))       == isposdef(aherm)
+                    @test isposdef!(Hermitian(copy(ppos.U)))  == isposdef(apos) == true
                 end
             end
 
             @testset "$f" for f in (det, logdet, logabsdet)
-                for uplo in (:U, :L)
-                    @test all(f(apos)  .≈ f(Hermitian(apos, uplo)))
-                    @test all(f(aposs) .≈ f(Symmetric(aposs, uplo)))
+                for (uplo, S, H) in ((:U, asym, aherm), (:L, asymL, ahermL))
+                    @test all(f(apos)  .≈ f(Hermitian(ppos[uplo], uplo)))
+                    @test all(f(aposs) .≈ f(Symmetric(pposs[uplo], uplo)))
                     if f != logdet
-                        @test all(f(aherm) .≈ f(Hermitian(aherm, uplo)))
-                        @test all(f(asym)  .≈ f(Symmetric(asym, uplo)))
+                        @test all(f(H) .≈ f(Hermitian(a, uplo)))
+                        @test all(f(S) .≈ f(Symmetric(a, uplo)))
                     end
                 end
             end
 
             @testset "inversion" begin
-                for uplo in (:U, :L)
-                    @test inv(Symmetric(asym, uplo))::Symmetric ≈ inv(asym)
-                    @test inv(Hermitian(aherm, uplo))::Hermitian ≈ inv(aherm)
-                    @test inv(Symmetric(a, uplo))::Symmetric ≈ inv(Matrix(Symmetric(a, uplo)))
-                    if eltya <: Real
-                        @test inv(Hermitian(a, uplo))::Hermitian ≈ inv(Matrix(Hermitian(a, uplo)))
-                    end
+                for (uplo, S, H) in ((:U, asym, aherm), (:L, asymL, ahermL))
+                    @test inv(Symmetric(a, uplo))::Symmetric ≈ inv(S)
+                    @test inv(Hermitian(a, uplo))::Hermitian ≈ inv(H)
                 end
                 if eltya <: LinearAlgebra.BlasComplex
                     @testset "inverse edge case with complex Hermitian" begin
@@ -290,9 +317,9 @@ end
             if eltya != BigFloat
                 @testset "cond" begin
                     if eltya <: Real #svdvals! has no method for Symmetric{Complex}
-                        @test cond(Symmetric(asym)) ≈ cond(asym)
+                        @test cond(Symmetric(a)) ≈ cond(asym)
                     end
-                    @test cond(Hermitian(aherm)) ≈ cond(aherm)
+                    @test cond(Hermitian(a)) ≈ cond(aherm)
                 end
 
                 @testset "symmetric eigendecomposition" begin
@@ -301,33 +328,37 @@ end
                         @test asym*v[:,1] ≈ d[1]*v[:,1]
                         @test v*Diagonal(d)*transpose(v) ≈ asym
                         @test isequal(eigvals(asym[1]), eigvals(asym[1:1,1:1])[1])
-                        @test abs.(eigen(Symmetric(asym), 1:2).vectors'v[:,1:2]) ≈ Matrix(I, 2, 2)
-                        @test abs.(eigen(Symmetric(asym), d[1] - 1, (d[2] + d[3])/2).vectors'v[:,1:2]) ≈ Matrix(I, 2, 2)
-                        @test eigvals(Symmetric(asym), 1:2) ≈ d[1:2]
-                        @test eigvals(Symmetric(asym), sortby= x -> -x) ≈ eigvals(eigen(Symmetric(asym), sortby = x -> -x))
-                        @test eigvals(Symmetric(asym), d[1] - 1, (d[2] + d[3])/2) ≈ d[1:2]
+                        @test abs.(eigen(Symmetric(a), 1:2).vectors'v[:, 1:2]) ≈ Matrix(I, 2, 2)
+                        @test abs.(eigen(Symmetric(a), d[1] - 1, (d[2] + d[3])/2).vectors'v[:, 1:2]) ≈ Matrix(I, 2, 2)
+                        @test eigvals(Symmetric(a), 1:2) ≈ d[1:2]
+                        @test eigvals(Symmetric(a), sortby = x -> -x) ≈ eigvals(eigen(Symmetric(a), sortby = x -> -x))
+                        @test eigvals(Symmetric(a), d[1] - 1, (d[2] + d[3])/2) ≈ d[1:2]
                         # eigen doesn't support Symmetric{Complex}
-                        @test Matrix(eigen(asym)) ≈ asym
-                        @test eigvecs(Symmetric(asym)) ≈ eigvecs(asym)
+                        @test Matrix(eigen(Symmetric(a))) ≈ asym
+                        @test eigvecs(Symmetric(a)) ≈ eigvecs(asym)
                     end
 
                     d, v = eigen(aherm)
                     @test aherm*v[:,1] ≈ d[1]*v[:,1]
                     @test v*Diagonal(d)*v' ≈ aherm
+                    # eigenvalues of a complex matrix are complex unless it's wrapped in Hermitian (#974)
+                    @test eltype(d) == float(eltya)
+                    @test d ≈ eigvals(Hermitian(a))
+                    d = real(d)
                     @test isequal(eigvals(aherm[1]), eigvals(aherm[1:1,1:1])[1])
-                    @test abs.(eigen(Hermitian(aherm), 1:2).vectors'v[:,1:2]) ≈ Matrix(I, 2, 2)
-                    @test abs.(eigen(Hermitian(aherm), d[1] - 1, (d[2] + d[3])/2).vectors'v[:,1:2]) ≈ Matrix(I, 2, 2)
-                    @test eigvals(Hermitian(aherm), 1:2) ≈ d[1:2]
-                    @test eigvals(Hermitian(aherm), sortby= x -> -x) ≈ eigvals(eigen(Hermitian(aherm), sortby = x -> -x))
-                    @test eigvals(Hermitian(aherm), d[1] - 1, (d[2] + d[3])/2) ≈ d[1:2]
-                    @test Matrix(eigen(aherm)) ≈ aherm
-                    @test eigvecs(Hermitian(aherm)) ≈ eigvecs(aherm)
+                    @test abs.(eigen(Hermitian(a), 1:2).vectors'v[:, 1:2]) ≈ Matrix(I, 2, 2)
+                    @test abs.(eigen(Hermitian(a), d[1] - 1, (d[2] + d[3])/2).vectors'v[:, 1:2]) ≈ Matrix(I, 2, 2)
+                    @test eigvals(Hermitian(a), 1:2) ≈ d[1:2]
+                    @test eigvals(Hermitian(a), sortby = x -> -x) ≈ eigvals(eigen(Hermitian(a), sortby = x -> -x))
+                    @test eigvals(Hermitian(a), d[1] - 1, (d[2] + d[3])/2) ≈ d[1:2]
+                    @test Matrix(eigen(Hermitian(a))) ≈ aherm
+                    @test eigvecs(Hermitian(a)) ≈ eigvecs(aherm)
 
                     # relation to svdvals
                     if eltya <: Real #svdvals! has no method for Symmetric{Complex}
-                        @test sum(sort(abs.(eigvals(Symmetric(asym))))) == sum(sort(svdvals(Symmetric(asym))))
+                        @test sum(sort(abs.(eigvals(Symmetric(a))))) == sum(sort(svdvals(Symmetric(a))))
                     end
-                    @test sum(sort(abs.(eigvals(Hermitian(aherm))))) == sum(sort(svdvals(Hermitian(aherm))))
+                    @test sum(sort(abs.(eigvals(Hermitian(a))))) == sum(sort(svdvals(Hermitian(a))))
                 end
 
                 @testset "rank" begin
@@ -335,121 +366,115 @@ end
                         # Make sure A is Hermitian even in the presence of rounding error
                         # xianyi/OpenBLAS#729
                         A = (A + A') / 2
-                        @test rank(A) == rank(Hermitian(A))
+                        @test rank(A) == rank(Hermitian(A + tril(a, -1)))
                     end
                 end
 
                 @testset "pow" begin
                     # Integer power
-                    @test (asym)^2   ≈ (Symmetric(asym)^2)::Symmetric
-                    @test (asym)^-2  ≈ (Symmetric(asym)^-2)::Symmetric
-                    @test (aposs)^2  ≈ (Symmetric(aposs)^2)::Symmetric
-                    @test (aherm)^2  ≈ (Hermitian(aherm)^2)::Hermitian
-                    @test (aherm)^-2 ≈ (Hermitian(aherm)^-2)::Hermitian
-                    @test (apos)^2   ≈ (Hermitian(apos)^2)::Hermitian
+                    @test asym^2   ≈ (Symmetric(a)^2)::Symmetric
+                    @test asym^-2  ≈ (Symmetric(a)^-2)::Symmetric
+                    @test aposs^2  ≈ (Symmetric(pposs.U)^2)::Symmetric
+                    @test aherm^2  ≈ (Hermitian(a)^2)::Hermitian
+                    @test aherm^-2 ≈ (Hermitian(a)^-2)::Hermitian
+                    @test apos^2   ≈ (Hermitian(ppos.U)^2)::Hermitian
                     # integer floating point power
-                    @test (asym)^2.0   ≈ (Symmetric(asym)^2.0)::Symmetric
-                    @test (asym)^-2.0  ≈ (Symmetric(asym)^-2.0)::Symmetric
-                    @test (aposs)^2.0  ≈ (Symmetric(aposs)^2.0)::Symmetric
-                    @test (aherm)^2.0  ≈ (Hermitian(aherm)^2.0)::Hermitian
-                    @test (aherm)^-2.0 ≈ (Hermitian(aherm)^-2.0)::Hermitian
-                    @test (apos)^2.0   ≈ (Hermitian(apos)^2.0)::Hermitian
+                    @test asym^2.0   ≈ (Symmetric(a)^2.0)::Symmetric
+                    @test asym^-2.0  ≈ (Symmetric(a)^-2.0)::Symmetric
+                    @test aposs^2.0  ≈ (Symmetric(pposs.U)^2.0)::Symmetric
+                    @test aherm^2.0  ≈ (Hermitian(a)^2.0)::Hermitian
+                    @test aherm^-2.0 ≈ (Hermitian(a)^-2.0)::Hermitian
+                    @test apos^2.0   ≈ (Hermitian(ppos.U)^2.0)::Hermitian
                     # non-integer floating point power
-                    @test (asym)^2.5   ≈ (Symmetric(asym)^2.5)::Symmetric
-                    @test (asym)^-2.5  ≈ (Symmetric(asym)^-2.5)::Symmetric
-                    @test (aposs)^2.5  ≈ (Symmetric(aposs)^2.5)::Symmetric
-                    @test (aherm)^2.5  ≈ (Hermitian(aherm)^2.5)#::Hermitian
-                    @test (aherm)^-2.5 ≈ (Hermitian(aherm)^-2.5)#::Hermitian
-                    @test (apos)^2.5   ≈ (Hermitian(apos)^2.5)::Hermitian
+                    @test asym^2.5   ≈ (Symmetric(a)^2.5)::Symmetric
+                    @test asym^-2.5  ≈ (Symmetric(a)^-2.5)::Symmetric
+                    @test aposs^2.5  ≈ (Symmetric(pposs.U)^2.5)::Symmetric
+                    @test aherm^2.5  ≈ (Hermitian(a)^2.5)
+                    @test aherm^-2.5 ≈ (Hermitian(a)^-2.5)
+                    @test apos^2.5   ≈ (Hermitian(ppos.U)^2.5)::Hermitian
                 end
             end
         end
 
         @testset "linalg binary ops" begin
             @testset "mat * vec" begin
-                @test Symmetric(asym)*x+y ≈ asym*x+y
+                @test Symmetric(a) * x + y ≈ asym * x + y
                 # testing fallbacks for transpose-vector * transpose(SymHerm)
                 xadj = transpose(x)
-                @test xadj * transpose(Symmetric(asym)) ≈ xadj * asym
-                @test x' * Symmetric(asym) ≈ x' * asym
+                @test xadj * transpose(Symmetric(a)) ≈ xadj * asym
+                @test x' * Symmetric(a) ≈ x' * asym
 
-                @test Hermitian(aherm)*x+y ≈ aherm*x+y
+                @test Hermitian(a) * x + y ≈ aherm * x + y
                 # testing fallbacks for adjoint-vector * SymHerm'
                 xadj = x'
-                @test x' * Hermitian(aherm) ≈ x' * aherm
-                @test xadj * Hermitian(aherm)' ≈ xadj * aherm
+                @test x' * Hermitian(a) ≈ x' * aherm
+                @test xadj * Hermitian(a)' ≈ xadj * aherm
             end
 
             @testset "mat * mat" begin
                 C = zeros(eltya,n,n)
-                @test Hermitian(aherm) * a ≈ aherm * a
-                @test a * Hermitian(aherm) ≈ a * aherm
+                @test Hermitian(a) * a ≈ aherm * a
+                @test a * Hermitian(a) ≈ a * aherm
                 # rectangular multiplication
-                @test [a; a] * Hermitian(aherm) ≈ [a; a] * aherm
-                @test Hermitian(aherm) * [a a] ≈ aherm * [a a]
-                @test Hermitian(aherm) * Hermitian(aherm) ≈ aherm*aherm
-                @test_throws DimensionMismatch Hermitian(aherm) * Vector{eltya}(undef, n+1)
-                LinearAlgebra.mul!(C,a,Hermitian(aherm))
+                @test [a; a] * Hermitian(a) ≈ [a; a] * aherm
+                @test Hermitian(a) * [a a] ≈ aherm * [a a]
+                @test Hermitian(a) * Hermitian(a) ≈ aherm * aherm
+                @test_throws DimensionMismatch Hermitian(a) * Vector{eltya}(undef, n + 1)
+                mul!(C, a, Hermitian(a))
                 @test C ≈ a*aherm
 
-                @test Symmetric(asym) * Symmetric(asym) ≈ asym*asym
-                @test Symmetric(asym) * a ≈ asym * a
-                @test a * Symmetric(asym) ≈ a * asym
+                @test Symmetric(a) * Symmetric(a) ≈ asym * asym
+                @test Symmetric(a) * a ≈ asym * a
+                @test a * Symmetric(a) ≈ a * asym
                 # rectangular multiplication
-                @test Symmetric(asym) * [a a] ≈ asym * [a a]
-                @test [a; a] * Symmetric(asym) ≈ [a; a] * asym
-                @test_throws DimensionMismatch Symmetric(asym) * Vector{eltya}(undef, n+1)
-                LinearAlgebra.mul!(C,a,Symmetric(asym))
+                @test Symmetric(a) * [a a] ≈ asym * [a a]
+                @test [a; a] * Symmetric(a) ≈ [a; a] * asym
+                @test_throws DimensionMismatch Symmetric(a) * Vector{eltya}(undef, n + 1)
+                mul!(C, a, Symmetric(a))
                 @test C ≈ a*asym
 
                 tri_b = UpperTriangular(triu(b))
-                @test Array(transpose(Hermitian(aherm)) * tri_b) ≈ transpose(aherm) * Array(tri_b)
-                @test Array(tri_b * transpose(Hermitian(aherm))) ≈ Array(tri_b) * transpose(aherm)
-                @test Array(Hermitian(aherm)' * tri_b) ≈ aherm' * Array(tri_b)
-                @test Array(tri_b * Hermitian(aherm)') ≈ Array(tri_b) * aherm'
+                @test Array(transpose(Hermitian(a)) * tri_b) ≈ transpose(aherm) * Array(tri_b)
+                @test Array(tri_b * transpose(Hermitian(a))) ≈ Array(tri_b) * transpose(aherm)
+                @test Array(Hermitian(a)' * tri_b) ≈ aherm' * Array(tri_b)
+                @test Array(tri_b * Hermitian(a)') ≈ Array(tri_b) * aherm'
 
-                @test Array(transpose(Symmetric(asym)) * tri_b) ≈ transpose(asym) * Array(tri_b)
-                @test Array(tri_b * transpose(Symmetric(asym))) ≈ Array(tri_b) * transpose(asym)
-                @test Array(Symmetric(asym)' * tri_b) ≈ asym' * Array(tri_b)
-                @test Array(tri_b * Symmetric(asym)') ≈ Array(tri_b) * asym'
+                @test Array(transpose(Symmetric(a)) * tri_b) ≈ transpose(asym) * Array(tri_b)
+                @test Array(tri_b * transpose(Symmetric(a))) ≈ Array(tri_b) * transpose(asym)
+                @test Array(Symmetric(a)' * tri_b) ≈ asym' * Array(tri_b)
+                @test Array(tri_b * Symmetric(a)') ≈ Array(tri_b) * asym'
             end
             @testset "solver" begin
-                @test Hermitian(aherm)\x ≈ aherm\x
-                @test Hermitian(aherm)\b ≈ aherm\b
-                @test Symmetric(asym)\x  ≈ asym\x
-                @test Symmetric(asym)\b  ≈ asym\b
-                @test Hermitian(Diagonal(aherm))\x ≈ Diagonal(aherm)\x
-                @test Hermitian(Matrix(Diagonal(aherm)))\b ≈ Diagonal(aherm)\b
-                @test Symmetric(Diagonal(asym))\x  ≈ Diagonal(asym)\x
-                @test Symmetric(Matrix(Diagonal(asym)))\b  ≈ Diagonal(asym)\b
+                @test Hermitian(a)\x ≈ aherm\x
+                @test Hermitian(a)\b ≈ aherm\b
+                @test Symmetric(a)\x ≈ asym\x
+                @test Symmetric(a)\b ≈ asym\b
+                @test Hermitian(Diagonal(a))\x ≈ Diagonal(aherm)\x
+                @test Hermitian(Matrix(Diagonal(a)))\b ≈ Diagonal(aherm)\b
+                @test Symmetric(Diagonal(a))\x ≈ Diagonal(asym)\x
+                @test Symmetric(Matrix(Diagonal(a)))\b ≈ Diagonal(asym)\b
             end
         end
         @testset "generalized dot product" begin
-            for uplo in (:U, :L)
-                @test dot(x, Hermitian(aherm, uplo), y) ≈ dot(x, Hermitian(aherm, uplo)*y) ≈ dot(x, Matrix(Hermitian(aherm, uplo)), y)
-                @test dot(x, Hermitian(aherm, uplo), x) ≈ dot(x, Hermitian(aherm, uplo)*x) ≈ dot(x, Matrix(Hermitian(aherm, uplo)), x)
-            end
-            @test dot(x, Hermitian(Diagonal(a)), y) ≈ dot(x, Hermitian(Diagonal(a))*y) ≈ dot(x, Matrix(Hermitian(Diagonal(a))), y)
-            @test dot(x, Hermitian(Diagonal(a)), x) ≈ dot(x, Hermitian(Diagonal(a))*x) ≈ dot(x, Matrix(Hermitian(Diagonal(a))), x)
-            if eltya <: Real
-                for uplo in (:U, :L)
-                    @test dot(x, Symmetric(aherm, uplo), y) ≈ dot(x, Symmetric(aherm, uplo)*y) ≈ dot(x, Matrix(Symmetric(aherm, uplo)), y)
-                    @test dot(x, Symmetric(aherm, uplo), x) ≈ dot(x, Symmetric(aherm, uplo)*x) ≈ dot(x, Matrix(Symmetric(aherm, uplo)), x)
+            for (uplo, S, H) in ((:U, asym, aherm), (:L, asymL, ahermL))
+                @test dot(x, Hermitian(a, uplo), y) ≈ dot(x, Hermitian(a, uplo) * y) ≈ dot(x, H, y)
+                @test dot(x, Hermitian(a, uplo), x) ≈ dot(x, Hermitian(a, uplo) * x) ≈ dot(x, H, x)
+                if eltya <: Real
+                    @test dot(x, Symmetric(a, uplo), y) ≈ dot(x, Symmetric(a, uplo) * y) ≈ dot(x, S, y)
+                    @test dot(x, Symmetric(a, uplo), x) ≈ dot(x, Symmetric(a, uplo) * x) ≈ dot(x, S, x)
                 end
             end
+            @test dot(x, Hermitian(Diagonal(a)), y) ≈ dot(x, Hermitian(Diagonal(a)) * y) ≈ dot(x, Diagonal(aherm), y)
+            @test dot(x, Hermitian(Diagonal(a)), x) ≈ dot(x, Hermitian(Diagonal(a)) * x) ≈ dot(x, Diagonal(aherm), x)
         end
 
         @testset "dot product of symmetric and Hermitian matrices" begin
-            for mtype in (Symmetric, Hermitian)
+            for (mtype, msymau, msymal) in ((Symmetric, asym, asymL), (Hermitian, aherm, ahermL))
                 symau = mtype(a, :U)
                 symal = mtype(a, :L)
-                msymau = Matrix(symau)
-                msymal = Matrix(symal)
                 @test_throws DimensionMismatch dot(symau, mtype(zeros(eltya, n-1, n-1)))
                 for eltyc in (Float32, Float64, ComplexF32, ComplexF64, BigFloat, Int)
-                    creal = randn(n, n)/2
-                    cimag = randn(n, n)/2
-                    c = eltya == Int ? rand(1:7, n, n) : convert(Matrix{eltya}, eltya <: Complex ? complex.(creal, cimag) : creal)
+                    c = eltyc == Int ? rand(1:7, n, n) : randn(eltyc, n, n)
                     symcu = mtype(c, :U)
                     symcl = mtype(c, :L)
                     msymcu = Matrix(symcu)
@@ -470,19 +495,23 @@ end
                 @test dot(symblockmu, symblockml) ≈ dot(msymblockmu, msymblockml)
                 @test dot(symblockml, symblockmu) ≈ dot(msymblockml, msymblockmu)
                 @test dot(symblockml, symblockml) ≈ dot(msymblockml, msymblockml)
+
+                # empty matrices
+                @test dot(mtype(ComplexF64[;;], :U), mtype(Float64[;;], :U)) === zero(mtype == Hermitian ? Float64 : ComplexF64)
+                @test dot(mtype(ComplexF64[;;], :L), mtype(Float64[;;], :L)) === zero(mtype == Hermitian ? Float64 : ComplexF64)
             end
+            # issue 1453
+            A = Symmetric(Int8[-1 1; 2 127])
+            B = Symmetric(Int8[127 -1; 126 0])
+            @test dot(A, B) == dot(Matrix(A), Matrix(B))
         end
 
         @testset "kronecker product of symmetric and Hermitian matrices" begin
-            for mtype in (Symmetric, Hermitian)
+            for (mtype, msymau, msymal) in ((Symmetric, asym, asymL), (Hermitian, aherm, ahermL))
                 symau = mtype(a, :U)
                 symal = mtype(a, :L)
-                msymau = Matrix(symau)
-                msymal = Matrix(symal)
                 for eltyc in (Float32, Float64, ComplexF32, ComplexF64, BigFloat, Int)
-                    creal = randn(n, n)/2
-                    cimag = randn(n, n)/2
-                    c = eltya == Int ? rand(1:7, n, n) : convert(Matrix{eltya}, eltya <: Complex ? complex.(creal, cimag) : creal)
+                    c = eltyc == Int ? rand(1:7, n, n) : randn(eltyc, n, n)
                     symcu = mtype(c, :U)
                     symcl = mtype(c, :L)
                     msymcu = Matrix(symcu)
@@ -726,12 +755,14 @@ end
 end
 
 @testset "$HS solver with $RHS RHS - $T" for HS in (Hermitian, Symmetric),
-        RHS in (Hermitian, Symmetric, Diagonal, UpperTriangular, LowerTriangular),
+        RHS in (Symmetric, Diagonal, UpperTriangular,
+                (@static COMPREHENSIVE ? (Hermitian, LowerTriangular) : ())...),
         T   in (Float64, ComplexF64)
-    D = rand(T, 10, 10); D = D'D
+    R = rand(T, 10, 10)
+    D = R'R + tril(R, -1)
     A = HS(D)
     B = RHS(D)
-    @test A\B ≈ Matrix(A)\Matrix(B)
+    @test A\B ≈ (HS == Symmetric ? symdense(D, :U) : hermdense(D, :U))\Matrix(B)
 end
 
 @testset "inversion of Hilbert matrix" begin
@@ -912,9 +943,10 @@ end
 end
 
 @testset "Multiplications symmetric/hermitian for T=$T and S=$S for size n=$n" for T in
-        (Float16, Float32, Float64, BigFloat, Quaternion{Float64}),
-        S in (T <: Quaternion ? (Quaternion{Float64},) : (ComplexF16, ComplexF32, ComplexF64, Quaternion{Float64})),
-        n in (2, 3, 4)
+        (Float64, (@static COMPREHENSIVE ? (Float16, Float32, BigFloat, Quaternion{Float64}) : ())...),
+        S in (T <: Quaternion ? (Quaternion{Float64},) :
+              (ComplexF64, (@static COMPREHENSIVE ? (ComplexF16, ComplexF32, Quaternion{Float64}) : ())...)),
+        n in (3, (@static COMPREHENSIVE ? (2, 4) : ())...)
     let A = transpose(Symmetric(rand(S, n, n))), Bv = Vector(rand(T, n)), Bm = Matrix(rand(T, n,n))
         @test A * Bv ≈ Matrix(A) * Bv
         @test A * Bm ≈ Matrix(A) * Bm
@@ -1019,8 +1051,10 @@ end
 end
 
 @testset "hermitian part" begin
-    for T in [Float32, Complex{Float32}, Int32, Rational{Int32},
-              Complex{Int32}, Complex{Rational{Int32}}]
+    # one real floating-point type and one complex non-floating-point type cover both
+    # branches below; the other types run in comprehensive mode
+    for T in (Float32, Complex{Int32},
+              (@static COMPREHENSIVE ? (Complex{Float32}, Int32, Rational{Int32}, Complex{Rational{Int32}}) : ())...)
         f, f!, t = hermitianpart, hermitianpart!, T <: Real ? transpose : adjoint
         X = T[1 2 3; 4 5 6; 7 8 9]
         T <: Complex && (X .+= im .* X)
@@ -1205,7 +1239,7 @@ end
     end
 end
 
-@testset "partly iniitalized matrices" begin
+@testset "partly initialized matrices" begin
     a = Matrix{BigFloat}(undef, 2,2)
     a[1] = 1; a[3] = 1; a[4] = 1
     h = Hermitian(a)
@@ -1285,7 +1319,7 @@ end
 
 @testset "asin/acos/acosh/tanh for matrix outside the real domain" begin
     M = [0 2;2 0] #eigenvalues are ±2
-    for T ∈ (Float32, Float64, ComplexF32, ComplexF64)
+    for T ∈ (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
         M2 = Hermitian(T.(M))
         @test sin(asin(M2)) ≈ M2
         @test cos(acos(M2)) ≈ M2
@@ -1295,7 +1329,7 @@ end
 end
 
 @testset "type inference of matrix functions" begin
-    for T ∈ (Float32, Float64, ComplexF32, ComplexF64)
+    for T ∈ (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
         a = randn(T, 2, 2)
         syma = Symmetric(a)
         symtria = SymTridiagonal(syma)
@@ -1313,16 +1347,17 @@ end
             end
         end
         #nice functions
-        for f in (x->x^2, exp, cos, sin, tan, cosh, sinh, tanh, atan, asinh, cbrt)
+        for f in (x->x^2, exp, cos, sin, tan, cosh, sinh, tanh, atan, asinh, cbrt, abs)
             if T <: Real
-                @test @inferred(f(a)) isa Matrix{T}
+                f != abs && @test @inferred(f(a)) isa Matrix{T}
                 @test @inferred(f(syma)) isa Symmetric{T}
                 @test @inferred(f(symtria)) isa Symmetric{T}
                 @test @inferred(f(herma)) isa Hermitian{T}
             else
-                f != cbrt && @test @inferred(f(a)) isa Matrix{T}
+                f != cbrt && f != abs && @test @inferred(f(a)) isa Matrix{T}
                 @test @inferred(f(herma)) isa Hermitian{T}
             end
+            f == abs && @test @inferred(f(a)) isa Hermitian{T}
         end
         #special case cis
         if T <: Real
@@ -1375,6 +1410,98 @@ end
     @test LinearAlgebra.uplo(S) == :U
     H = Hermitian([1 2; 3 4], :L)
     @test LinearAlgebra.uplo(H) == :L
+end
+
+# For testing zero forwarding to parent array type
+struct ZeroTestWrap{T} <: AbstractArray{T,2}
+    parent::Matrix{T}
+end
+Base.size(A::ZeroTestWrap) = size(A.parent)
+Base.getindex(A::ZeroTestWrap, i, j) = A.parent[i,j]
+Base.zero(A::ZeroTestWrap) = ZeroTestWrap(zero(A.parent))
+
+@testset "zero forwarding" begin
+    for T in (Symmetric, Hermitian)
+        Z = zero(T(ZeroTestWrap([1 2; 2 3])))
+        @test Z isa T
+        @test parent(Z) isa ZeroTestWrap
+        @test iszero(Z)
+    end
+    # strided case uses fill!
+    @test iszero(zero(Symmetric(rand(4, 4))))
+    @test zero(Symmetric(rand(4, 4))) isa Symmetric
+    @test iszero(zero(Hermitian(rand(ComplexF64, 4, 4))))
+    @test zero(Hermitian(rand(ComplexF64, 4, 4))) isa Hermitian
+end
+
+@testset "logabsdet of a Hermitian matrix has a real sign" begin
+    for T in (Float64, ComplexF64, Complex{BigFloat}), uplo in (:U, :L)
+        # indefinite, with a 2-by-2 pivot in the Bunch-Kaufman factorization
+        A = T <: Complex ? T[0 1+2im 3; 1-2im 0 1im; 3 -1im 0] : T[0 1 3; 1 0 1; 3 1 0]
+        for H in (Hermitian(A, uplo), Hermitian(T[2 0; 0 -3], uplo))
+            l, s = @inferred logabsdet(H)
+            @test s isa real(T)
+            @test s ≈ sign(det(H))
+            @test exp(l) * s ≈ det(H)
+            @test l ≈ logabsdet(Matrix(H))[1]
+        end
+    end
+end
+
+# an element type that is neither a number nor a matrix, with its own symmetric_type
+struct SymEltype end
+Base.transpose(x::SymEltype) = x
+Base.adjoint(x::SymEltype) = x
+LinearAlgebra.symmetric_type(::Type{SymEltype}) = SymEltype
+LinearAlgebra.hermitian_type(::Type{SymEltype}) = SymEltype
+
+@testset "symmetric_type/hermitian_type for a custom eltype" begin
+    @test LinearAlgebra.symmetric_type(Matrix{SymEltype}) == Symmetric{SymEltype, Matrix{SymEltype}}
+    @test LinearAlgebra.hermitian_type(Matrix{SymEltype}) == Hermitian{SymEltype, Matrix{SymEltype}}
+    M = fill(SymEltype(), 2, 2)
+    @test LinearAlgebra.symmetric(M, :U) isa Symmetric{SymEltype, Matrix{SymEltype}}
+    @test LinearAlgebra.hermitian(M, :U) isa Hermitian{SymEltype, Matrix{SymEltype}}
+end
+
+@testset "Symmetric/Hermitian corner cases" begin
+    A = [1.0 2; 3 4]
+    for W in (Symmetric, Hermitian)
+        # destination of a different shape: elements are copied in linear order
+        @test copyto!(zeros(1, 4), W(A)) == reshape(vec(Matrix(W(A))), 1, 4)
+        S = W([1.0 2; 2 3], :U)
+        @test_throws ArgumentError kron!(W(zeros(4, 4), :L), S, S)
+        @test_throws ArgumentError kron!(W(zeros(4, 4), :U), W(A, :L), W(A, :L))
+    end
+    # a nonreal entry in the stored lower triangle
+    C = ComplexF64[1 0; im 1]
+    @test !isreal(Symmetric(C, :L))
+    @test !isreal(Hermitian(C, :L))
+    @test isreal(Symmetric(C, :U)) && isreal(Hermitian(C, :U))
+end
+
+@testset "det and logdet with NaN" begin
+    # Bunch-Kaufman reports a NaN pivot like a zero pivot, which must not give a zero determinant
+    for A in (Symmetric([1.0 2; 2 NaN]), Hermitian(ComplexF64[1 2im; -2im NaN]), Symmetric(ComplexF64[1 2; 2 NaN]))
+        @test isnan(det(A))
+        @test isnan(logdet(A))
+        @test isnan(first(logabsdet(A)))
+    end
+    # the generic implementation
+    @test isnan(det(bunchkaufman(Symmetric(big.([1.0 2; 2 NaN])); check=false)))
+    # singular matrices still have a zero determinant
+    for A in (Symmetric([1.0 2 3; 2 4 6; 3 6 10]), Hermitian(ComplexF64[1 1im; -1im 1]))
+        @test det(A) == 0
+        @test logdet(A) == -Inf
+        @test logabsdet(A) == (-Inf, 0)
+    end
+end
+
+@testset "factorization of integer matrices #1871" begin
+    S = Symmetric([1 2; 2 3])
+    b = [1, 2]
+    @test isa(S \ b, Vector{Float64})
+    @test isa(det(S), Float64)
+    @test isa(logabsdet(S), Tuple{Float64,Float64})
 end
 
 end # module TestSymmetric

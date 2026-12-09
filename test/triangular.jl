@@ -15,6 +15,7 @@ isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 using Main.LinearAlgebraTestHelpers.SizedArrays
 using Main.LinearAlgebraTestHelpers.FillArrays
 using Main.LinearAlgebraTestHelpers.ImmutableArrays
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 n = 9
 Random.seed!(123)
@@ -66,14 +67,16 @@ end
 
 @testset "matrix square root quasi-triangular blockwise" begin
     @testset for T in (Float32, Float64, ComplexF32, ComplexF64)
-        A = schur(rand(T, 100, 100)^2).T
-        @test LinearAlgebra.sqrt_quasitriu(A; blockwidth=16)^2 ≈ A
+        schurA = schur(rand(T, 100, 100)^2)
+        A = schurA.T
+        @test LinearAlgebra.sqrt_quasitriu(A, schurA.values; blockwidth=16)^2 ≈ A
     end
     n = 256
     A = rand(ComplexF64, n, n)
-    U = schur(A).T
+    schurA = schur(A)
+    U = schurA.T
     Ubig = Complex{BigFloat}.(U)
-    @test LinearAlgebra.sqrt_quasitriu(U; blockwidth=64) ≈ LinearAlgebra.sqrt_quasitriu(Ubig; blockwidth=64)
+    @test LinearAlgebra.sqrt_quasitriu(U, schurA.values; blockwidth=64) ≈ LinearAlgebra.sqrt_quasitriu(Ubig, schurA.values; blockwidth=64)
 end
 
 @testset "sylvester quasi-triangular blockwise" begin
@@ -118,6 +121,14 @@ end
         @test typeof(log(complex(Au))) <: UpperTriangular{complex(elty)}
         @test isreal(log(complex(Au)))
         @test log(complex(Au)) ≈ log(Au)
+    end
+end
+
+@testset "matrix log for non-BlasFloat matrices" begin
+    for T in (Int,)
+        A = UpperTriangular(T[1 2; 0 4])
+        B = log(float(A))
+        @test log(A) ≈ log(complex(A)) ≈ B
     end
 end
 
@@ -260,7 +271,7 @@ const TESTDIR = joinpath(Sys.BINDIR, "..", "share", "julia", "test")
     end
 end
 
-@testset "inplace mul of appropriate types should preserve triagular structure" begin
+@testset "inplace mul of appropriate types should preserve triangular structure" begin
     for elty1 in (Float64, ComplexF32), elty2 in (Float64, ComplexF32)
         T = promote_type(elty1, elty2)
         M1 = rand(elty1, 5, 5)
@@ -348,6 +359,15 @@ end
         @test transpose(b1) * A1' ≈ transpose(b1) * Matrix(A1')
         @test transpose(b4) * A4' ≈ transpose(b4) * Matrix(A4')
     end
+end
+
+@testset "cond of empty triangular matrices" for T in (Float64, ComplexF64),
+        tri in (UpperTriangular, LowerTriangular, UnitUpperTriangular, UnitLowerTriangular)
+    A = tri(zeros(T, 0, 0))
+    for p in (1, 2, Inf)
+        @test cond(A, p) === cond(Matrix(A), p)
+    end
+    @test_throws ArgumentError cond(A, 3)
 end
 
 @testset "Error condition for powm" begin
@@ -580,6 +600,12 @@ end
             B = T(view(M, 2:6, 2:6))
             @test copyto!(B, A) == A2
         end
+        # a wrapper of the adjoint of the destination, whose diagonal is conjugated
+        M = [1+2im 3im; 4 5-6im]
+        for T in (UpperTriangular, LowerTriangular)
+            A = copy(M)
+            @test copyto!(A, T(A')) == T(M')
+        end
     end
 
     @testset "copyto! with different matrix types" begin
@@ -702,6 +728,7 @@ end
         V = eigvecs(U)
         λ = eigvals(U)
         @test U * V ≈ V * Diagonal(λ)
+        @test all(v -> norm(v) ≈ 1, eachcol(V))
 
         MU = MyTriangular(U)
         V = eigvecs(U)
@@ -744,11 +771,17 @@ end
 end
 
 @testset "istriu/istril forwards to parent" begin
+    n = 3
     @testset "$(nameof(typeof(M)))" for M in Any[Tridiagonal(rand(n-1), rand(n), rand(n-1)),
                 Tridiagonal(zeros(n-1), zeros(n), zeros(n-1)),
                 Diagonal(randn(n)),
                 Diagonal(zeros(n)),
                 rand(n,n), zeros(n,n), diagm(1=>1:n-1), diagm(-2=>1:n-2),
+                Bidiagonal(zeros(n), ones(n-1), :L),
+                Bidiagonal(zeros(n), ones(n-1), :U),
+                SymTridiagonal(zeros(n), ones(n-1)),
+                Tridiagonal(ones(n-1), zeros(n), zeros(n-1)),
+                Tridiagonal(zeros(n-1), zeros(n), ones(n-1))
                 ]
         @testset for TriT in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular)
             U = TriT(M)
@@ -915,8 +948,13 @@ end
     end
 end
 
-@testset "(l/r)mul! and (l/r)div! for non-contiguous matrices" begin
+@testset "(l/r)mul! and (l/r)div! for non-contiguous arrays" begin
     U = UpperTriangular(reshape(collect(3:27.0),5,5))
+    b = float.(1:10)
+    b2 = copy(b); b2v = view(b2, 1:2:9); b2vc = copy(b2v)
+    @test lmul!(U, b2v) == lmul!(U, b2vc)
+    b2 = copy(b); b2v = view(b2, 1:2:9); b2vc = copy(b2v)
+    @test ldiv!(U, b2v) ≈ ldiv!(U, b2vc)
     B = float.(collect(reshape(1:100, 10,10)))
     B2 = copy(B); B2v = view(B2, 1:2:9, 1:5); B2vc = copy(B2v)
     @test lmul!(U, B2v) == lmul!(U, B2vc)
@@ -926,6 +964,43 @@ end
     @test ldiv!(U, B2v) ≈ ldiv!(U, B2vc)
     B2 = copy(B); B2v = view(B2, 1:2:9, 1:5); B2vc = copy(B2v)
     @test rdiv!(B2v, U) ≈ rdiv!(B2vc, U)
+end
+
+@testset "triangular matrices with non-contiguous or negatively strided parents" for T in (Float64, ComplexF64, (@static COMPREHENSIVE ? (Float32, ComplexF32) : ())...)
+    n = 5
+    # views equal to M, with stride(·, 1) == 2 or with stride(·, 2) < 0, respectively
+    rowstep(M) = (P = zeros(T, 2size(M, 1), size(M, 2)); P[1:2:end, :] = M; view(P, 1:2:size(P, 1), :))
+    colrev(M) = (P = zeros(T, size(M)); P[:, end:-1:1] = M; view(P, :, size(P, 2):-1:1))
+    M = rand(T, n, n) + n*I
+    b, B = rand(T, n), rand(T, n, n)
+    @testset for fM in (rowstep, colrev), t in (UpperTriangular, LowerTriangular, UnitUpperTriangular, UnitLowerTriangular), op in (identity, transpose, adjoint)
+        A, Ad = op(t(fM(M))), op(t(M))
+        @test A * b ≈ Ad * b
+        @test A \ b ≈ Ad \ b
+        @test A * B ≈ Ad * B
+        @test A \ B ≈ Ad \ B
+        @test B * A ≈ B * Ad
+        @test B / A ≈ B / Ad
+        # the destination may also be incompatible with BLAS
+        @test mul!(colrev(zero(B)), A, B) ≈ Ad * B
+        @test mul!(colrev(zero(B)), B, A) ≈ B * Ad
+        @test ldiv!(colrev(zero(B)), A, B) ≈ Ad \ B
+        @test lmul!(A, colrev(B)) ≈ Ad * B
+        @test rmul!(colrev(B), A) ≈ B * Ad
+        @test ldiv!(A, colrev(B)) ≈ Ad \ B
+        @test rdiv!(colrev(B), A) ≈ B / Ad
+        if T <: Complex
+            # a real operand is copied into the complex destination, so this also
+            # dispatches to the methods that call BLAS
+            br, Br = real(b), real(B)
+            @test A * br ≈ Ad * br
+            @test A \ br ≈ Ad \ br
+            @test A * Br ≈ Ad * Br
+            @test A \ Br ≈ Ad \ Br
+            @test Br * A ≈ Br * Ad
+            @test Br / A ≈ Br / Ad
+        end
+    end
 end
 
 @testset "error messages in matmul with mismatched matrix sizes" begin
@@ -1107,6 +1182,285 @@ end
         @test L == L2
         LinearAlgebra.fillband!(L, -10, -10, -10)
         @test L == L2
+    end
+end
+
+@testset "zero for triangular matrices" begin
+    A = rand(4, 4)
+    @test zero(UpperTriangular(A)) isa UpperTriangular
+    @test zero(LowerTriangular(A)) isa LowerTriangular
+    @test iszero(zero(UpperTriangular(A)))
+    @test iszero(zero(LowerTriangular(A)))
+    @test zero(UnitUpperTriangular(A)) isa UpperTriangular
+    @test zero(UnitLowerTriangular(A)) isa LowerTriangular
+    @test iszero(zero(UnitUpperTriangular(A)))
+    @test iszero(zero(UnitLowerTriangular(A)))
+    @test iszero(diag(zero(UnitUpperTriangular(A))))
+    @test iszero(diag(zero(UnitLowerTriangular(A))))
+
+        # non-strided case: zero forwards to parent
+    struct ZeroTestWrapTri{T} <: AbstractArray{T,2}
+        parent::Matrix{T}
+    end
+    Base.size(A::ZeroTestWrapTri) = size(A.parent)
+    Base.getindex(A::ZeroTestWrapTri, i, j) = A.parent[i,j]
+    Base.zero(A::ZeroTestWrapTri) = ZeroTestWrapTri(zero(A.parent))
+
+    for T in (UpperTriangular, LowerTriangular)
+        Z = zero(T(ZeroTestWrapTri([1.0 2.0; 3.0 4.0])))
+        @test Z isa T
+        @test parent(Z) isa ZeroTestWrapTri
+        @test iszero(Z)
+    end
+end
+
+@testset "eigenvalue sorting" begin
+    for T in (Float64, ComplexF64, Float16, ComplexF16)
+        A = randn(T, 4, 4)
+        for wrapper in (UpperTriangular, LowerTriangular, UnitUpperTriangular, UnitLowerTriangular)
+            B = wrapper(A)
+            @test eigvals(B; sortby=nothing) == diag(B)
+            F = eigen(B)
+            @test issorted(F.values, by=LinearAlgebra.eigsortby) #sort by default
+            @test B * F.vectors ≈ F.vectors * Diagonal(F.values)
+            @test F.values ≈ eigvals(B; sortby = LinearAlgebra.eigsortby)
+            @test F.vectors ≈ eigvecs(B; sortby = LinearAlgebra.eigsortby)
+        end
+    end
+end
+
+@testset "issue #1749: ldiv! with lazy adjoint/transpose parent" begin
+    M = ComplexF64[1 2+3im 1im; 4-1im 5 2-im; 3+im 2im 7]
+    b = ComplexF64[1, 2, 3]
+    B = ComplexF64[1 4; 2 5; 3 6]
+    for P in (transpose(M'), adjoint(transpose(M)), transpose(M), M')
+        for W in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular)
+            A = W(P)
+            @test A \ b ≈ Matrix(A) \ b ≈ lu(Matrix(A)) \ b
+            @test A \ B ≈ Matrix(A) \ B ≈ lu(Matrix(A)) \ B
+        end
+    end
+end
+
+@testset "block triangular matrices with blocks of variable size" begin
+    # oneunit is not defined for the type of the blocks, so it is computed from the diagonal
+    # blocks, and blocks, which need not be square, are stripped of units elementwise
+    flat(B) = reduce(vcat, [reduce(hcat, [B[i,j] for j in axes(B, 2)]) for i in axes(B, 1)])
+    block(m, n, i, j) = [(i == j && r == c ? 4.0 : 0.0) + (r + i) / (c + j) for r in 1:m, c in 1:n]
+    @testset for sz in ((2, 2, 2), (1, 2, 3))
+        A = [block(sz[i], sz[j], i, j) for i in 1:3, j in 1:3]
+        B = [block(sz[i], 2, i, j) for i in 1:3, j in 1:2]
+        Bt = [block(2, sz[j], i, j) for i in 1:2, j in 1:3]
+        @testset for TT in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular), op in (identity, transpose, adjoint)
+            unit = TT in (UnitUpperTriangular, UnitLowerTriangular)
+            upper = TT in (UpperTriangular, UnitUpperTriangular)
+            M = [i == j ? (unit ? Matrix(1.0I, sz[i], sz[i]) : A[i,j]) :
+                 (upper ? i < j : i > j) ? A[i,j] : zeros(sz[i], sz[j]) for i in 1:3, j in 1:3]
+            T, F = op(TT(A)), op(flat(M))
+            @test flat(T * B) ≈ F * flat(B)
+            @test flat(Bt * T) ≈ flat(Bt) * F
+            @test flat(T \ B) ≈ F \ flat(B)
+            @test flat(Bt / T) ≈ flat(Bt) / F
+        end
+    end
+end
+
+@testset "eigmax, eigmin, and permute and scale in eigvals, eigvecs and eigen" begin
+    A = [1.0 2 3; 0 -2 4; 0 0 5]
+    for T in (UpperTriangular(A), LowerTriangular(copy(A')), UnitUpperTriangular(A), UnitLowerTriangular(copy(A')))
+        @test eigmax(T) ≈ eigmax(Matrix(T))
+        @test eigmin(T) ≈ eigmin(Matrix(T))
+        @test eigvals(T; permute=false, scale=false) == eigvals(T)
+        @test eigen(T; permute=false, scale=false).values == eigen(T).values
+        @test eigvecs(T; permute=false, scale=false) == eigvecs(T)
+    end
+end
+
+@static if COMPREHENSIVE
+@testset "3-arg dot: zeros in y are not strong zeros (#1836)" begin
+    n = 3
+    @testset for TT in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular)
+        for i in 1:n, j in 1:n
+            A = ones(n, n); A[i, j] = Inf
+            T = TT(A)
+            # only test entries that are actually stored (and not implicitly unit)
+            isinf(T[i, j]) || continue
+            y = ones(n); y[j] = 0
+            @test isnan(dot(ones(n), T, y))
+        end
+    end
+end
+end # COMPREHENSIVE
+
+@testset "triangular corner cases" begin
+    A = [1.0 2 3; 4 5 6; 7 8 10]
+    Tri = Tridiagonal(ComplexF64[1+im, 2], ComplexF64[3, 4im, 5], ComplexF64[6, 7-im])
+    @testset for TT in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular)
+        T = TT(A)
+        B = AbstractMatrix{Float64}(T)
+        @test B == T && B isa TT
+        @test parent(B) !== parent(T)
+        # complex parent that is not strided
+        @test real(TT(Tri)) == TT(real(Tri))
+        @test parent(real(TT(Tri))) isa Tridiagonal
+        @test dot(Float64[], TT(zeros(0, 0)), Float64[]) === 0.0
+        # transpose(vector) / triangular of adjoint
+        v = [1.0, 2, 3]
+        @test transpose(v) / TT(A') ≈ transpose(v) / Matrix(TT(A'))
+    end
+    @testset for TT in (UpperTriangular, LowerTriangular)
+        half = TT === UpperTriangular ? "lower" : "upper"
+        @test_throws "cannot set indices in the $half triangular part" fill!(TT(zeros(2, 2)), 1)
+        T = TT(A)
+        # destination of a different shape: the elements, also the zeros, are copied in
+        # linear order, and the rest is left alone
+        D = copyto!(ones(4, 4), T)
+        @test D == copyto!(ones(4, 4), Matrix(T))
+        @test vec(D)[1:9] == vec(Matrix(T)) && all(isone, vec(D)[10:end])
+        # scaling with a parent that is not strided
+        T = TT(Tri)
+        M = Matrix(T)
+        for S in (T*2, 2*T, T/2, 2\T)
+            @test S isa TT
+        end
+        @test T*2 == 2*T == M*2
+        @test T/2 == 2\T == M/2
+    end
+    @test_throws ArgumentError eigvecs(UpperTriangular(big.(A)))
+end
+
+@static if COMPREHENSIVE
+@testset "l/rdiv! with lazy adjoint/transpose parent" begin
+    M = ComplexF64[1 2+3im 1im; 4-1im 5 2-im; 3+im 2im 7]
+    B = ComplexF64[1 2 3; 4 5 6]
+    # the last two parents are not BLAS compatible, and take the generic path
+    for P in (transpose(M'), adjoint(transpose(M)), transpose(big.(M)), big.(M)')
+        for W in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular)
+            A = W(P)
+            @test B / A ≈ B / Matrix(A)
+            C = zeros(eltype(A), 3, 3)
+            @test_throws DimensionMismatch ldiv!(C, A, ones(2, 2))
+            @test_throws DimensionMismatch ldiv!(C, A, copy(transpose(B)))
+            @test_throws DimensionMismatch LinearAlgebra._rdiv!(C, ones(2, 2), A)
+            @test_throws DimensionMismatch LinearAlgebra._rdiv!(C, B, A)
+        end
+    end
+end
+end # COMPREHENSIVE
+
+@testset "log and fractional power, few square roots" begin
+    # 2x2 block of a real Schur form for which log takes a single square root
+    A = [1.0 -0.5; 0.5 1.0]
+    r, θ = hypot(1, 0.5), atan(0.5)
+    @test log(A) ≈ [log(r) -θ; θ log(r)]
+    # close to the identity, so powm needs no square roots; U = I + N with N^2 = 0
+    for ε in (1e-6, 1e-3)
+        U = UpperTriangular([1.0 ε; 0 1.0])
+        @test U^0.3 ≈ UpperTriangular([1.0 0.3ε; 0 1.0])
+    end
+end
+
+@testset "eigvecs and eigen don't overwrite the parent" begin
+    for T in (Float64, ComplexF64), TT in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular)
+        M = T[1 2 3; 4 5 6; 7 8 10]
+        A = TT(copy(M))
+        V = eigvecs(A)
+        @test parent(A) == M
+        F = eigen(A)
+        @test parent(A) == M
+        @test V ≈ F.vectors
+        @test A * F.vectors ≈ F.vectors * Diagonal(F.values)
+    end
+end
+
+@testset "log with banded parents and with NaN" begin
+    # the logarithm fills the upper triangle, which a banded parent can't hold
+    B = Bidiagonal([1.0, 100, 3], [5.0, 2], :U)
+    for A in (UpperTriangular(B), UnitUpperTriangular(B), Tridiagonal([0.0, 0], [1.0, 100, 3], [5.0, 2]))
+        @test log(A) ≈ log(Matrix(A))
+    end
+    # NaNs propagate into the result instead of throwing
+    for T in (Float64, ComplexF64)
+        L = log(UpperTriangular(T[1 2 3; 0 NaN 4; 0 0 5]))
+        @test isnan(L[2,2]) && isnan(L[1,2]) && isnan(L[2,3])
+        @test L[1,1] == 0 && L[3,3] ≈ log(5)
+        L = log(UpperTriangular(T[1 NaN 3; 0 2 4; 0 0 5]))
+        @test isnan(L[1,2]) && isnan(L[1,3])
+        @test diag(L) ≈ log.([1, 2, 5])
+    end
+end
+
+@testset "log reads no uninitialized memory" begin
+    # log_quasitriu overwrites a copy of its argument, and the square roots in it read the parent
+    # of that copy below the diagonal, which was left uninitialized; this gave NaNs or wrong
+    # results at random
+    A = UpperTriangular(Matrix(Bidiagonal(fill(1.5, 200), fill(0.1, 199), :U)))
+    for _ in 1:3
+        L = log(A)
+        @test all(isfinite, L)
+        @test exp(Matrix(L)) ≈ A
+    end
+    for A0 in (A, UnitUpperTriangular(A), UpperTriangular(Bidiagonal([1.0, 2], [3.0], :U)))
+        @test iszero(tril(parent(LinearAlgebra._log_quasitriu_copy(Float64, A0)), -1))
+    end
+    # nor what is stored below the diagonal of the parent, which the wrapper hides
+    for d in (1.5, -1.5)
+        M = Matrix(Bidiagonal(fill(d, 200), fill(0.1, 199), :U))
+        Mnan = copy(M)
+        Mnan[CartesianIndices(M)[[i > j for i in 1:200, j in 1:200]]] .= NaN
+        @test isequal(log(UpperTriangular(Mnan)), log(UpperTriangular(M)))
+        @test isequal(log(UnitUpperTriangular(Mnan)), log(UnitUpperTriangular(M)))
+    end
+end
+
+@testset "integer powers of Bool unit triangular matrices (#1869)" begin
+    for (T, B) in ((UnitUpperTriangular, Bool[1 1 1; 0 1 1; 0 0 1]),
+                   (UnitLowerTriangular, Bool[1 0 0; 1 1 0; 1 1 1]))
+        A = T(B)
+        M = Matrix(A)
+        for p in 0:4
+            @test A^p == M^p
+        end
+        @test A^2 isa T{Int}
+    end
+end
+
+@testset "cbrt of integer triangular matrices" begin
+    for (T, A) in ((UpperTriangular, [2 1; 0 3]), (LowerTriangular, [2 0; 1 3]))
+        C = cbrt(T(A))
+        @test C isa T{Float64}
+        @test C ≈ cbrt(float(A))
+        @test C^3 ≈ A
+    end
+    E = cbrt(UpperTriangular([8 0; 0 27]))
+    @test E isa UpperTriangular{Float64}
+    @test E == [2 0; 0 3]
+end
+
+@testset "issue #1907: rmul! of two triangular matrices" begin
+    @testset for T in (Int, Float64)
+        a, b, c = T[9 2 3; 9 9 4; 9 9 9], T[7 -1 2; 7 7 5; 7 7 7], T[1 -1 2; 7 1 5; 7 7 1]
+        at, bt, ct = (copy(transpose(x)) for x in (a, b, c))
+        for (A, B) in ((UnitUpperTriangular(a), UnitUpperTriangular(b)),
+                       (UnitUpperTriangular(a), UpperTriangular(c)),
+                       (UnitUpperTriangular(a), transpose(UnitLowerTriangular(bt))),
+                       (UnitLowerTriangular(at), UnitLowerTriangular(bt)),
+                       (UnitLowerTriangular(at), LowerTriangular(ct)),
+                       (UnitLowerTriangular(at), adjoint(UnitUpperTriangular(b))))
+            MA, MB = Matrix(A), Matrix(B)
+            @test rmul!(A, B)::typeof(A) == MA * MB
+        end
+        # the product is not lower triangular
+        L = LowerTriangular(T[0 0 0; -2 2 0; 0 -2 0])
+        @test_throws ArgumentError rmul!(L, UnitUpperTriangular(T[1 2 -1; 0 1 1; 0 0 1]))
+    end
+end
+
+@testset "istriu/istril for empty triangular matrices" begin
+    E = zeros(0, 0)
+    for T in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular),
+            k in -1:1, f in (istril, istriu)
+        @test f(T(E), k) == f(E, k)
     end
 end
 
