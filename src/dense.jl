@@ -145,6 +145,7 @@ julia> triu!(M, 1)
 function triu!(M::AbstractMatrix, k::Integer)
     require_one_based_indexing(M)
     m, n = size(M)
+    k = clamp(k, -m, n) # avoid overflow for large |k|
     for j in 1:min(n, m + k)
         for i in max(1, j - k + 1):m
             @inbounds M[i,j] = _zero(M, i,j)
@@ -183,6 +184,7 @@ julia> tril!(M, 2)
 function tril!(M::AbstractMatrix, k::Integer)
     require_one_based_indexing(M)
     m, n = size(M)
+    k = clamp(k, -m, n) # avoid overflow for large |k|
     for j in max(1, k + 1):n
         for i in 1:min(j - k - 1, m)
             @inbounds M[i,j] = _zero(M, i,j)
