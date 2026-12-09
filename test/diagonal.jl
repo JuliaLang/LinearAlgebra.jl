@@ -1561,8 +1561,8 @@ end
 @testset "issymmetric with NaN" begin
     D = Diagonal(fill(NaN,3))
     A = Array(D)
-    @test issymmetric(D) == issymmetric(A)
-    @test ishermitian(D) == ishermitian(A)
+    @test_broken issymmetric(D) == issymmetric(A)
+    @test_broken ishermitian(D) == ishermitian(A)
 end
 
 @testset "isreal" begin

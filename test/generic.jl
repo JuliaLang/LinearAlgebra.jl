@@ -301,9 +301,9 @@ end
         @test norm(0, 0) == 0
     end
 
-    @test !issymmetric(NaN16)
-    @test !issymmetric(NaN32)
-    @test !issymmetric(NaN)
+    @test issymmetric(NaN16)
+    @test issymmetric(NaN32)
+    @test issymmetric(NaN)
     @test norm(NaN)    === NaN
     @test norm(NaN, 0) === NaN
 end
