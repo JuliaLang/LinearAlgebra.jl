@@ -408,8 +408,8 @@ function Base.replace_in_print_matrix(A::Union{LowerTriangular,UnitLowerTriangul
     return i >= j ? s : Base.replace_with_centered_mark(s)
 end
 
-istril(A::UnitLowerTriangular, k::Integer=0) = k >= 0
-istriu(A::UnitUpperTriangular, k::Integer=0) = k <= 0
+istril(A::UnitLowerTriangular, k::Integer=0) = isempty(A) || k >= 0
+istriu(A::UnitUpperTriangular, k::Integer=0) = isempty(A) || k <= 0
 Base.@constprop :aggressive function istril(A::LowerTriangular, k::Integer=0)
     k >= 0 && return true
     return _istril(A, k)
@@ -443,9 +443,9 @@ istriu(A::Adjoint, k::Integer=0) = istril(A.parent, -k)
 istriu(A::Transpose, k::Integer=0) = istril(A.parent, -k)
 
 istril(U::UpperTriangular, k::Integer=0) = istril(parent(U), max(-1, k))
-istril(U::UnitUpperTriangular, k::Integer=0) = k < 0 ? false : istril(parent(U), k)
+istril(U::UnitUpperTriangular, k::Integer=0) = !isempty(U) && k < 0 ? false : istril(parent(U), k)
 istriu(U::LowerTriangular, k::Integer=0) = istriu(parent(U), min(1, k))
-istriu(U::UnitLowerTriangular, k::Integer=0) = k > 0 ? false : istriu(parent(U), k)
+istriu(U::UnitLowerTriangular, k::Integer=0) = !isempty(U) && k > 0 ? false : istriu(parent(U), k)
 
 function tril!(A::UpperTriangular{T}, k::Integer=0) where {T}
     if k < 0
@@ -1726,10 +1726,55 @@ _ustrip(a::AbstractArray) = _ustrip.(a)
 # does not significantly impact performance as of Dec 2015
 # in the transpose and conjugate transpose naive substitution variants,
 # accumulating in z rather than b[j,k] significantly improves performance as of Dec 2015
+
+# C = f.(A) \ B, with A upper or lower triangular, through updates of whole columns of C. The
+# first pivot is solved from B, and its update converts the rest of the column of C to the units
+# of the solution. The pivots are solved in an order that reads each entry of B before it is
+# overwritten, so that C may be B.
+function _trimatdiv_bycols!(C, upper::Bool, unit::Bool, f::F, A, B) where {F}
+    oA = _oneunit(eltype(A))
+    js = upper ? (lastindex(B,1):-1:firstindex(B,1)) : (firstindex(B,1):1:lastindex(B,1))
+    isempty(js) && return C
+    @inbounds for k in axes(B,2)
+        j = first(js)
+        unit || (iszero(A[j,j]) && throw(SingularException(j)))
+        Cj = C[j,k] = (unit ? _oneunit(oA, A, j) : f(A[j,j])) \ B[j,k]
+        for i in (upper ? (firstindex(B,1):j - 1) : (j + 1:lastindex(B,1)))
+            C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(f(A[i,j])) * Cj
+        end
+        for j in Iterators.drop(js, 1)
+            if !unit
+                ajj = f(A[j,j])
+                iszero(ajj) && throw(SingularException(j))
+                C[j,k] = _ustrip(ajj) \ C[j,k]
+            end
+            Cj = C[j,k]
+            for i in (upper ? (firstindex(B,1):j - 1) : (j + 1:lastindex(B,1)))
+                C[i,k] -= _ustrip(f(A[i,j])) * Cj
+            end
+        end
+    end
+    return C
+end
+# C = f.(transpose(A)) \ B, with A upper or lower triangular, through inner products along the
+# columns of A. The entries of a column of C are solved in an order that reads each entry of B
+# before it is overwritten, so that C may be B.
+function _trimatdiv_bydots!(C, upper::Bool, unit::Bool, f::F, A, B) where {F}
+    oA = _oneunit(eltype(A))
+    @inbounds for k in axes(B,2), j in (upper ? (firstindex(B,1):1:lastindex(B,1)) : (lastindex(B,1):-1:firstindex(B,1)))
+        unit || (iszero(A[j,j]) && throw(SingularException(j)))
+        Bj = B[j,k]
+        for i in (upper ? (firstindex(A,1):j - 1) : (j + 1:lastindex(A,1)))
+            Bj -= f(A[i,j]) * C[i,k]
+        end
+        C[j,k] = (unit ? _oneunit(oA, A, j) : f(A[j,j])) \ Bj
+    end
+    return C
+end
 function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
     require_one_based_indexing(C, A, B)
     checkoverlap(C, B)
-    mA, nA = size(A)
+    nA = size(A, 2)
     m = size(B, 1)
     if nA != m
         throw(DimensionMismatch(lazy"second dimension of left hand side A, $nA, and first dimension of right hand side B, $m, must be equal"))
@@ -1737,137 +1782,19 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::Abs
     if size(C) != size(B)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of right hand side, $(size(B))"))
     end
-    iszero(mA) && return C
-    oA = _oneunit(eltype(A))
-    @inbounds if uploc == 'U'
-        if isunitc == 'N'
-            if tfun === identity
-                for k in axes(B,2)
-                    amm = A[m,m]
-                    iszero(amm) && throw(SingularException(m))
-                    Cm = C[m,k] = amm \ B[m,k]
-                    # fill C-column
-                    for i in reverse(axes(B,1))[2:end]
-                        C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(A[i,m]) * Cm
-                    end
-                    for j in reverse(axes(B,1))[2:end]
-                        ajj = A[j,j]
-                        iszero(ajj) && throw(SingularException(j))
-                        Cj = C[j,k] = _ustrip(ajj) \ C[j,k]
-                        for i in j-1:-1:firstindex(B,1)
-                            C[i,k] -= _ustrip(A[i,j]) * Cj
-                        end
-                    end
-                end
-            else # tfun in (adjoint, transpose)
-                for k in axes(B,2)
-                    for j in axes(B,1)
-                        ajj = A[j,j]
-                        iszero(ajj) && throw(SingularException(j))
-                        Bj = B[j,k]
-                        for i in firstindex(A,1):j-1
-                            Bj -= tfun(A[i,j]) * C[i,k]
-                        end
-                        C[j,k] = tfun(ajj) \ Bj
-                    end
-                end
-            end
-        else # isunitc == 'U'
-            if tfun === identity
-                for k in axes(B,2)
-                    Cm = C[m,k] = _oneunit(oA, A, m) \ B[m,k]
-                    # fill C-column
-                    for i in reverse(axes(B,1))[2:end]
-                        C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(A[i,m]) * Cm
-                    end
-                    for j in reverse(axes(B,1))[2:end]
-                        Cj = C[j,k]
-                        for i in firstindex(A,1):j-1
-                            C[i,k] -= _ustrip(A[i,j]) * Cj
-                        end
-                    end
-                end
-            else # tfun in (adjoint, transpose)
-                for k in axes(B,2)
-                    for j in axes(B,1)
-                        Bj = B[j,k]
-                        for i in firstindex(A,1):j-1
-                            Bj -= tfun(A[i,j]) * C[i,k]
-                        end
-                        C[j,k] = _oneunit(oA, A, j) \ Bj
-                    end
-                end
-            end
-        end
-    else # uploc == 'L'
-        if isunitc == 'N'
-            if tfun === identity
-                for k in axes(B,2)
-                    a11 = A[1,1]
-                    iszero(a11) && throw(SingularException(1))
-                    C1 = C[1,k] = a11 \ B[1,k]
-                    # fill C-column
-                    for i in axes(B,1)[2:end]
-                        C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(A[i,1]) * C1
-                    end
-                    for j in axes(B,1)[2:end]
-                        ajj = A[j,j]
-                        iszero(ajj) && throw(SingularException(j))
-                        Cj = C[j,k] = _ustrip(ajj) \ C[j,k]
-                        for i in j+1:lastindex(A,1)
-                            C[i,k] -= _ustrip(A[i,j]) * Cj
-                        end
-                    end
-                end
-            else # tfun in (adjoint, transpose)
-                for k in axes(B,2)
-                    for j in reverse(axes(B,1))
-                        ajj = A[j,j]
-                        iszero(ajj) && throw(SingularException(j))
-                        Bj = B[j,k]
-                        for i in j+1:lastindex(A,1)
-                            Bj -= tfun(A[i,j]) * C[i,k]
-                        end
-                        C[j,k] = tfun(ajj) \ Bj
-                    end
-                end
-            end
-        else # isunitc == 'U'
-            if tfun === identity
-                for k in axes(B,2)
-                    C1 = C[1,k] = _oneunit(oA, A, 1) \ B[1,k]
-                    # fill C-column
-                    for i in axes(B,1)[2:end]
-                        C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(A[i,1]) * C1
-                    end
-                    for j in axes(B,1)[2:end]
-                        Cj = C[j,k]
-                        for i in j+1:lastindex(A,1)
-                            C[i,k] -= _ustrip(A[i,j]) * Cj
-                        end
-                    end
-                end
-            else # tfun in (adjoint, transpose)
-                for k in axes(B,2)
-                    for j in reverse(axes(B,1))
-                        Bj = B[j,k]
-                        for i in j+1:lastindex(A,1)
-                            Bj -= tfun(A[i,j]) * C[i,k]
-                        end
-                        C[j,k] = _oneunit(oA, A, j) \ Bj
-                    end
-                end
-            end
-        end
+    upper, unit = uploc == 'U', isunitc == 'U'
+    if tfun === identity
+        return _trimatdiv_bycols!(C, upper, unit, identity, A, B)
+    else # tfun in (adjoint, transpose)
+        return _trimatdiv_bydots!(C, upper, unit, tfun, A, B)
     end
-    return C
 end
 # conjugate cases
 function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA::AdjOrTrans, B::AbstractVecOrMat)
     A = parent(xA)
     require_one_based_indexing(C, A, B)
     checkoverlap(C, B)
-    mA, nA = size(A)
+    nA = size(A, 2)
     m = size(B, 1)
     if nA != m
         throw(DimensionMismatch(lazy"second dimension of left hand side A, $nA, and first dimension of right hand side B, $m, must be equal"))
@@ -1875,80 +1802,24 @@ function generic_trimatdiv!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
     if size(C) != size(B)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of right hand side, $(size(B))"))
     end
-    iszero(mA) && return C
-    oA = _oneunit(eltype(A))
-    @inbounds if uploc == 'U'
-        if isunitc == 'N'
-            for k in axes(B,2)
-                amm = conj(A[m,m])
-                iszero(amm) && throw(SingularException(m))
-                Cm = C[m,k] = amm \ B[m,k]
-                # fill C-column
-                for i in reverse(axes(B,1))[2:end]
-                    C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(conj(A[i,m])) * Cm
-                end
-                for j in reverse(axes(B,1))[2:end]
-                    ajj = conj(A[j,j])
-                    iszero(ajj) && throw(SingularException(j))
-                    Cj = C[j,k] = _ustrip(ajj) \ C[j,k]
-                    for i in j-1:-1:firstindex(A,1)
-                        C[i,k] -= _ustrip(conj(A[i,j])) * Cj
-                    end
-                end
-            end
-        else # isunitc == 'U'
-            for k in axes(B,2)
-                Cm = C[m,k] = _oneunit(oA, A, m) \ B[m,k]
-                # fill C-column
-                for i in reverse(axes(B,1))[2:end]
-                    C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(conj(A[i,m])) * Cm
-                end
-                for j in reverse(axes(B,1))[2:end]
-                    Cj = C[j,k]
-                    for i in firstindex(A,1):j-1
-                        C[i,k] -= _ustrip(conj(A[i,j])) * Cj
-                    end
-                end
-            end
+    return _trimatdiv_bycols!(C, uploc == 'U', isunitc == 'U', conj, A, B)
+end
+
+# C = A / T, with T[k,j] = f(B[k,j]) (or f(B[j,k]) if `trans`) upper or lower triangular, through
+# inner products along the rows of C. The entries of a row of C are solved in an order that reads
+# each entry of A before it is overwritten, so that C may be A.
+function _mattridiv_bydots!(C, upper::Bool, unit::Bool, f::F, trans::Bool, A, B) where {F}
+    oB = _oneunit(eltype(B))
+    @inbounds for i in axes(A,1), j in (upper ? (firstindex(A,2):1:lastindex(A,2)) : (lastindex(A,2):-1:firstindex(A,2)))
+        Aij = A[i,j]
+        for k in (upper ? (firstindex(B,1):j - 1) : (j + 1:lastindex(B,1)))
+            Aij -= C[i,k] * f(trans ? B[j,k] : B[k,j])
         end
-    else # uploc == 'L'
-        if isunitc == 'N'
-            for k in axes(B,2)
-                a11 = conj(A[1,1])
-                iszero(a11) && throw(SingularException(1))
-                C1 = C[1,k] = a11 \ B[1,k]
-                # fill C-column
-                for i in axes(B,1)[2:end]
-                    C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(conj(A[i,1])) * C1
-                end
-                for j in axes(A,2)[2:end]
-                    ajj = conj(A[j,j])
-                    iszero(ajj) && throw(SingularException(j))
-                    Cj = C[j,k] = _ustrip(ajj) \ C[j,k]
-                    for i in j+1:lastindex(A,1)
-                        C[i,k] -= _ustrip(conj(A[i,j])) * Cj
-                    end
-                end
-            end
-        else # isunitc == 'U'
-            for k in axes(B,2)
-                C1 = C[1,k] = _oneunit(oA, A, 1) \ B[1,k]
-                # fill C-column
-                for i in axes(B,1)[2:end]
-                    C[i,k] = _oneunit(oA, A, i) \ B[i,k] - _ustrip(conj(A[i,1])) * C1
-                end
-                for j in axes(A,2)[2:end]
-                    Cj = C[j,k]
-                    for i in j+1:lastindex(A,1)
-                        C[i,k] -= _ustrip(conj(A[i,j])) * Cj
-                    end
-                end
-            end
-        end
+        unit || (iszero(B[j,j]) && throw(SingularException(j)))
+        C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : f(B[j,j]))
     end
     return C
 end
-
 function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractMatrix) where {F<:Function}
     require_one_based_indexing(C, A, B)
     n = size(A,2)
@@ -1958,58 +1829,8 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, tfun::F, A::Abstr
     if size(C) != size(A)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of left hand side, $(size(A))"))
     end
-    oB = _oneunit(eltype(B))
-    unit = isunitc == 'U'
-    @inbounds if uploc == 'U'
-        if tfun === identity
-            for i in axes(A,1)
-                for j in axes(A,2)
-                    Aij = A[i,j]
-                    for k in firstindex(B,1):j - 1
-                        Aij -= C[i,k]*B[k,j]
-                    end
-                    unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                    C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : B[j,j])
-                end
-            end
-        else # tfun in (adjoint, transpose)
-            for i in axes(A,1)
-                for j in reverse(axes(A,2))
-                    Aij = A[i,j]
-                    for k in j + 1:lastindex(B,2)
-                        Aij -= C[i,k]*tfun(B[j,k])
-                    end
-                    unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                    C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : tfun(B[j,j]))
-                end
-            end
-        end
-    else # uploc == 'L'
-        if tfun === identity
-            for i in axes(A,1)
-                for j in reverse(axes(A,2))
-                    Aij = A[i,j]
-                    for k in j + 1:lastindex(B,1)
-                        Aij -= C[i,k]*B[k,j]
-                    end
-                    unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                    C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : B[j,j])
-                end
-            end
-        else # tfun in (adjoint, transpose)
-            for i in axes(A,1)
-                for j in axes(A,2)
-                    Aij = A[i,j]
-                    for k in firstindex(B,2):j - 1
-                        Aij -= C[i,k]*tfun(B[j,k])
-                    end
-                    unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                    C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : tfun(B[j,j]))
-                end
-            end
-        end
-    end
-    return C
+    trans = tfun !== identity
+    return _mattridiv_bydots!(C, (uploc == 'U') != trans, isunitc == 'U', tfun, trans, A, B)
 end
 function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, ::Function, A::AbstractMatrix, xB::AdjOrTrans)
     B = parent(xB)
@@ -2021,32 +1842,7 @@ function generic_mattridiv!(C::AbstractMatrix, uploc, isunitc, ::Function, A::Ab
     if size(C) != size(A)
         throw(DimensionMismatch(lazy"size of output, $(size(C)), does not match size of left hand side, $(size(A))"))
     end
-    oB = _oneunit(eltype(B))
-    unit = isunitc == 'U'
-    if uploc == 'U'
-        @inbounds for i in axes(A,1)
-            for j in axes(A,2)
-                Aij = A[i,j]
-                for k in firstindex(B,1):j - 1
-                    Aij -= C[i,k]*conj(B[k,j])
-                end
-                unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : conj(B[j,j]))
-            end
-        end
-    else # uploc == 'L'
-        @inbounds for i in axes(A,1)
-            for j in reverse(axes(A,2))
-                Aij = A[i,j]
-                for k in j + 1:lastindex(B,1)
-                    Aij -= C[i,k]*conj(B[k,j])
-                end
-                unit || (iszero(B[j,j]) && throw(SingularException(j)))
-                C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : conj(B[j,j]))
-            end
-        end
-    end
-    return C
+    return _mattridiv_bydots!(C, uploc == 'U', isunitc == 'U', conj, false, A, B)
 end
 
 # structure-preserving products are computed in the parent, where BLAS may apply

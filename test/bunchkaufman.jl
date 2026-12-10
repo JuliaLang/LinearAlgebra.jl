@@ -456,6 +456,13 @@ end
     end
 end
 
+@testset "inverse of a generic Hermitian Bunch-Kaufman factorization is Hermitian" begin
+    A = Complex{BigFloat}[2 1+2im 3im; 1-2im -1 1+im; -3im 1-im 1]
+    for uplo in (:U, :L)
+        @test ishermitian(inv(bunchkaufman(Hermitian(A, uplo))))
+    end
+end
+
 @testset "Hermitian matrices of quaternions" begin
     # the real 4n×4n matrix of the map x -> A*x has each eigenvalue of a Hermitian A four times
     realmat(q) = [q.s -q.v1 -q.v2 -q.v3; q.v1 q.s -q.v3 q.v2; q.v2 q.v3 q.s -q.v1; q.v3 -q.v2 q.v1 q.s]

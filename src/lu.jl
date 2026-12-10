@@ -583,6 +583,12 @@ function ldiv!(adjA::AdjointFactorization{<:Any,<:LU}, B::AbstractVecOrMat)
     _apply_inverse_ipiv_rows!(A, B)
 end
 
+lmul!(A::LU, B::AbstractVecOrMat) =
+    _apply_inverse_ipiv_rows!(A, lmul!(UnitLowerTriangular(A.factors), lmul!(UpperTriangular(A.factors), B)))
+
+rmul!(B::AbstractMatrix, A::LU) =
+    rmul!(rmul!(_apply_ipiv_cols!(A, B), UnitLowerTriangular(A.factors)), UpperTriangular(A.factors))
+
 (\)(A::AdjointFactorization{T,<:LU{T,<:StridedMatrix}}, B::Adjoint{T,<:StridedVecOrMat{T}}) where {T<:BlasComplex} =
     LAPACK.getrs!('C', A.parent.factors, A.parent.ipiv, copy(B))
 (\)(A::TransposeFactorization{T,<:LU{T,<:StridedMatrix}}, B::Transpose{T,<:StridedVecOrMat{T}}) where {T<:BlasFloat} =
@@ -853,6 +859,65 @@ function ldiv!(adjA::AdjointFactorization{<:Any,<:LU{T,Tridiagonal{T,V}}}, B::Ab
 end
 
 rdiv!(B::AbstractMatrix, A::LU{T,Tridiagonal{T,V}}) where {T,V} = transpose(ldiv!(transpose(A), transpose(B)))
+
+# reverses the steps of ldiv!(::LU{T,Tridiagonal{T,V}}, B)
+function lmul!(A::LU{T,Tridiagonal{T,V}}, B::AbstractVecOrMat) where {T,V}
+    require_one_based_indexing(B)
+    n = size(A,1)
+    if n != size(B,1)
+        throw(DimensionMismatch(lazy"matrix has dimensions ($n,$n) but right hand side has $(size(B,1)) rows"))
+    end
+    (; dl, d, du, du2) = A.factors
+    ipiv = A.ipiv
+    @inbounds for j in axes(B,2)
+        for i = 1:n-2
+            B[i,j] = d[i]*B[i,j] + du[i]*B[i+1,j] + du2[i]*B[i+2,j]
+        end
+        if n > 1
+            B[n-1,j] = d[n-1]*B[n-1,j] + du[n-1]*B[n,j]
+        end
+        B[n,j] = d[n]*B[n,j]
+        for i = n-1:-1:1
+            if ipiv[i] == i
+                B[i+1,j] += dl[i]*B[i,j]
+            else
+                tmp = B[i,j]
+                B[i,j] = B[i+1,j] + dl[i]*tmp
+                B[i+1,j] = tmp
+            end
+        end
+    end
+    return B
+end
+
+function rmul!(B::AbstractMatrix, A::LU{T,Tridiagonal{T,V}}) where {T,V}
+    require_one_based_indexing(B)
+    n = size(A,1)
+    if n != size(B,2)
+        throw(DimensionMismatch(lazy"matrix has dimensions ($n,$n) but left hand side has $(size(B,2)) columns"))
+    end
+    (; dl, d, du, du2) = A.factors
+    ipiv = A.ipiv
+    @inbounds for i in axes(B,1)
+        for j = 1:n-1
+            if ipiv[j] == j
+                B[i,j] += B[i,j+1]*dl[j]
+            else
+                tmp = B[i,j]
+                B[i,j] = tmp*dl[j] + B[i,j+1]
+                B[i,j+1] = tmp
+            end
+        end
+        for j = n:-1:3
+            B[i,j] = B[i,j]*d[j] + B[i,j-1]*du[j-1] + B[i,j-2]*du2[j-2]
+        end
+        if n > 1
+            B[i,2] = B[i,2]*d[2] + B[i,1]*du[1]
+        end
+        B[i,1] = B[i,1]*d[1]
+    end
+    return B
+end
 
 # Conversions
 AbstractMatrix(F::LU) = (F.L * F.U)[invperm(F.p),:]

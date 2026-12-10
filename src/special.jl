@@ -592,9 +592,21 @@ function cholesky(S::RealSymHermitian{<:BiTriSym}, ::NoPivot = NoPivot(); check:
 end
 
 # istriu/istril for triangular wrappers of structured matrices
-_istril(A::LowerTriangular{<:Any, <:BandedMatrix}, k) = istril(parent(A), k)
-_istriu(A::UpperTriangular{<:Any, <:BandedMatrix}, k) = istriu(parent(A), k)
+_istril(A::LowerTriangular{<:Any, <:BandedMatrix}, k) = _iszerodiag(parent(A), 0) && (k == -1 || _iszerodiag(parent(A), -1))
+_istriu(A::UpperTriangular{<:Any, <:BandedMatrix}, k) = _iszerodiag(parent(A), 0) && (k == 1 || _iszerodiag(parent(A), 1))
 _istriu(A::UpperHessenberg{<:Any, <:BandedMatrix}, k) = istriu(parent(A), k)
+
+# whether the `k`th diagonal of `A` is zero; true for diagonals outside the stored band
+_iszerodiag(A::Diagonal, k::Integer) = k != 0 || iszero(A.diag)
+_iszerodiag(A::Bidiagonal, k::Integer) = k == 0 ? iszero(A.dv) : k == _offdiagind(A.uplo) ? iszero(A.ev) : true
+_iszerodiag(A::Tridiagonal, k::Integer) = k == -1 ? iszero(A.dl) : k == 0 ? iszero(A.d) : k == 1 ? iszero(A.du) : true
+_iszerodiag(A::SymTridiagonal, k::Integer) = k == 0 ? all(iszero, _diagiter(A)) : abs(k) == 1 ? iszero(A.ev) : true
+
+Base.@constprop :aggressive istriu(A::Union{Diagonal, Bidiagonal, Tridiagonal}, k::Integer=0) =
+    (k <= -1 || _iszerodiag(A, -1)) && (k <= 0 || _iszerodiag(A, 0)) && (k <= 1 || _iszerodiag(A, 1))
+Base.@constprop :aggressive istril(A::Union{Diagonal, Bidiagonal, Tridiagonal}, k::Integer=0) =
+    (k >= 1 || _iszerodiag(A, 1)) && (k >= 0 || _iszerodiag(A, 0)) && (k >= -1 || _iszerodiag(A, -1))
+
 # op norm for structured matrices other than diagonal
 # the _opnorm1Inf methods are housed in the structured type's respective files
 

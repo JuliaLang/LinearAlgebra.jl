@@ -802,11 +802,17 @@ end
 end
 
 @testset "istriu/istril forwards to parent" begin
+    n = 3
     @testset "$(nameof(typeof(M)))" for M in Any[Tridiagonal(rand(n-1), rand(n), rand(n-1)),
                 Tridiagonal(zeros(n-1), zeros(n), zeros(n-1)),
                 Diagonal(randn(n)),
                 Diagonal(zeros(n)),
                 rand(n,n), zeros(n,n), diagm(1=>1:n-1), diagm(-2=>1:n-2),
+                Bidiagonal(zeros(n), ones(n-1), :L),
+                Bidiagonal(zeros(n), ones(n-1), :U),
+                SymTridiagonal(zeros(n), ones(n-1)),
+                Tridiagonal(ones(n-1), zeros(n), zeros(n-1)),
+                Tridiagonal(zeros(n-1), zeros(n), ones(n-1))
                 ]
         @testset for TriT in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular)
             U = TriT(M)
@@ -1480,6 +1486,14 @@ end
         # the product is not lower triangular
         L = LowerTriangular(T[0 0 0; -2 2 0; 0 -2 0])
         @test_throws ArgumentError rmul!(L, UnitUpperTriangular(T[1 2 -1; 0 1 1; 0 0 1]))
+    end
+end
+
+@testset "istriu/istril for empty triangular matrices" begin
+    E = zeros(0, 0)
+    for T in (UpperTriangular, UnitUpperTriangular, LowerTriangular, UnitLowerTriangular),
+            k in -1:1, f in (istril, istriu)
+        @test f(T(E), k) == f(E, k)
     end
 end
 

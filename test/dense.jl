@@ -337,6 +337,12 @@ end
     end
 end
 
+@testset "issue #2002" begin
+    a = ones(5, 7)
+    @test triu(a, typemax(Int)) == zeros(5, 7)
+    @test tril(a, typemin(Int)) == zeros(5, 7)
+end
+
 @testset "triu M > N case bug fix" begin
     mat=[1 2;
          3 4;

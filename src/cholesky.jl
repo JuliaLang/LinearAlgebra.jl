@@ -757,6 +757,22 @@ function ldiv!(C::Cholesky, B::AbstractVecOrMat)
     end
 end
 
+function lmul!(C::Cholesky, B::AbstractVecOrMat)
+    if C.uplo == 'L'
+        return lmul!(LowerTriangular(C.factors), lmul!(adjoint(LowerTriangular(C.factors)), B))
+    else
+        return lmul!(adjoint(UpperTriangular(C.factors)), lmul!(UpperTriangular(C.factors), B))
+    end
+end
+
+function rmul!(B::AbstractMatrix, C::Cholesky)
+    if C.uplo == 'L'
+        return rmul!(rmul!(B, LowerTriangular(C.factors)), adjoint(LowerTriangular(C.factors)))
+    else
+        return rmul!(rmul!(B, adjoint(UpperTriangular(C.factors))), UpperTriangular(C.factors))
+    end
+end
+
 function ldiv!(C::CholeskyPivoted{T,<:StridedMatrix}, B::StridedVector{T}) where T<:BlasFloat
     checkaliasing(B, C)
     invpermute!(LAPACK.potrs!(C.uplo, C.factors, permute!(B, C.piv)), C.piv)
@@ -880,6 +896,9 @@ inv!(C::Cholesky{<:BlasFloat,<:StridedMatrix}) =
     copytri!(LAPACK.potri!(C.uplo, C.factors), C.uplo, true)
 
 inv(C::Cholesky{<:BlasFloat,<:StridedMatrix}) = inv!(copy(C))
+
+# the solve computes both triangles, which are each other's adjoint only up to rounding
+inv(C::Union{Cholesky,CholeskyPivoted}) = _hermitianpart!(C \ I)
 
 function inv(C::CholeskyPivoted{<:BlasFloat,<:StridedMatrix})
     ipiv = invperm(C.piv)

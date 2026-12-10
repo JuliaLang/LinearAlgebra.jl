@@ -11,6 +11,7 @@ const TESTDIR = joinpath(dirname(pathof(LinearAlgebra)), "..", "test")
 const TESTHELPERS = joinpath(TESTDIR, "testhelpers", "testhelpers.jl")
 isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
 
+using Main.LinearAlgebraTestHelpers.Quaternions
 using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 n = 10
@@ -578,6 +579,34 @@ end
     @test_throws DimensionMismatch ldiv!(lu(T), ones(1))
     @test ldiv!(lu(T), ones(0,2)) == ones(0,2)
     @test_throws DimensionMismatch ldiv!(lu(T), ones(1,0))
+end
+
+@testset "lmul! and rmul! with LU" begin
+    for T in (Float64, ComplexF64, BigFloat)
+        A = T <: Complex ? T[5 2im 0 0; 3 4 5-im 0; 0 6+im 7 8; 0 0 1im 2] : T[5 2 0 0; 3 4 5 0; 0 6 7 8; 0 0 1 2]
+        B = T <: Complex ? T[1 2im; 3 4; 5-im 6; 7 8+im] : T[1 2; 3 4; 5 6; 7 8]
+        b = B[:, 1]
+        C = permutedims(B)
+        for F in (lu(A), lu(Tridiagonal(A)))
+            @test lmul!(F, copy(B)) ≈ A * B
+            @test lmul!(F, copy(b)) ≈ A * b
+            @test rmul!(copy(C), F) ≈ C * A
+        end
+    end
+    F = lu(Tridiagonal(ones(2), fill(2.0, 3), ones(2)))
+    @test_throws DimensionMismatch lmul!(F, ones(2))
+    @test_throws DimensionMismatch rmul!(ones(3, 2), F)
+    @testset "non-commutative eltype" begin
+        q(x) = Quaternion(x, x+1, 2x-1, x/2)
+        A = Tridiagonal(q.([3.0, 6, 1]), q.([5.0, 4, 7, 2]), q.([2.0, 5, 8]))
+        MA = Matrix(A)
+        B = q.([1.0 5; 2 6; 3 7; 4 8])
+        C = permutedims(B)
+        for F in (lu(MA), lu(A))
+            @test lmul!(F, copy(B)) ≈ MA * B
+            @test rmul!(copy(C), F) ≈ C * MA
+        end
+    end
 end
 
 end # module TestLU
