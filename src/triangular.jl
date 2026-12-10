@@ -1503,17 +1503,32 @@ _oneunit(::Type) = nothing
 _oneunit(oA, A, i) = oA
 _oneunit(::Nothing, A, i) = oneunit(A[i,i])
 
+# The rows in which column `j` of `B` may be nonzero, so that the kernels skip the zeros of a
+# triangular `B` as well. They are only skipped if the triangle of `A` is finite, as otherwise
+# its products with these zeros give NaN, as in the dense product.
+_nzrows(B, j) = firstindex(B, 1):lastindex(B, 1)
+_nzrows(B::UpperOrUnitUpperTriangular, j) = firstindex(B, 1):j
+_nzrows(B::LowerOrUnitLowerTriangular, j) = j:lastindex(B, 1)
+_skipzeros(A, uploc, unit, B) = false
+function _skipzeros(A::AbstractMatrix{<:Number}, uploc, unit, ::UpperOrLowerTriangular)
+    for j in axes(A, 2), i in (uploc == 'U' ? (firstindex(A, 1):j - unit) : (j + unit:lastindex(A, 1)))
+        isfinite(A[i,j]) || return false
+    end
+    return true
+end
 function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
     require_one_based_indexing(C, A, B)
     matmul_size_check(size(C), size(A), size(B))
     oA = _oneunit(eltype(A))
     unit = isunitc == 'U'
+    skipB = _skipzeros(A, uploc, unit, B)
     @inbounds if uploc == 'U'
         if tfun === identity
             for j in axes(B,2)
+                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
                 for i in axes(A,1)
                     Cij = (unit ? _oneunit(oA, A, i) : A[i,i]) * B[i,j]
-                    for k in i + 1:lastindex(B,1)
+                    for k in (i + 1:lastindex(B,1)) ∩ rB
                         Cij += A[i,k] * B[k,j]
                     end
                     C[i,j] = Cij
@@ -1521,9 +1536,10 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::Abs
             end
         else # tfun in (transpose, adjoint)
             for j in axes(B,2)
+                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
                 for i in reverse(axes(B,1))
                     Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                    for k in firstindex(B,1):i - 1
+                    for k in (firstindex(B,1):i - 1) ∩ rB
                         Cij += tfun(A[k,i]) * B[k,j]
                     end
                     C[i,j] = Cij
@@ -1533,9 +1549,10 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::Abs
     else # uploc == 'L'
         if tfun === identity
             for j in axes(B,2)
+                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
                 for i in reverse(axes(A,1))
                     Cij = (unit ? _oneunit(oA, A, i) : A[i,i]) * B[i,j]
-                    for k in firstindex(B,1):i - 1
+                    for k in (firstindex(B,1):i - 1) ∩ rB
                         Cij += A[i,k] * B[k,j]
                     end
                     C[i,j] = Cij
@@ -1543,9 +1560,10 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::Abs
             end
         else # tfun in (transpose, adjoint)
             for j in axes(B,2)
+                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
                 for i in axes(A,2)
                     Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                    for k in i + 1:lastindex(B,1)
+                    for k in (i + 1:lastindex(B,1)) ∩ rB
                         Cij += tfun(A[k,i]) * B[k,j]
                     end
                     C[i,j] = Cij
@@ -1562,11 +1580,13 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
     A = parent(xA)
     oA = _oneunit(eltype(A))
     unit = isunitc == 'U'
+    skipB = _skipzeros(A, uploc, unit, B)
     @inbounds if uploc == 'U'
         for j in axes(B,2)
+            rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
             for i in axes(A,1)
                 Cij = (unit ? _oneunit(oA, A, i) : conj(A[i,i])) * B[i,j]
-                for k in i + 1:lastindex(B,1)
+                for k in (i + 1:lastindex(B,1)) ∩ rB
                     Cij += conj(A[i,k]) * B[k,j]
                 end
                 C[i,j] = Cij
@@ -1574,9 +1594,10 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
         end
     else # uploc == 'L'
         for j in axes(B,2)
+            rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
             for i in reverse(axes(A,1))
                 Cij = (unit ? _oneunit(oA, A, i) : conj(A[i,i])) * B[i,j]
-                for k in firstindex(B,1):i - 1
+                for k in (firstindex(B,1):i - 1) ∩ rB
                     Cij += conj(A[i,k]) * B[k,j]
                 end
                 C[i,j] = Cij
