@@ -525,6 +525,35 @@ end
     @test isempty(diag(S,-4))
 end
 
+@testset "SymTridiagonal with non-symmetric diagonal blocks" begin
+    # only the upper triangles of the diagonal blocks are part of the matrix
+    Z = zeros(Int, 2, 2)
+    S0 = SymTridiagonal([[0 0; 5 0], [0 0; -3 0]], [Z])
+    @test iszero(S0)
+    @test istriu(S0, 1)
+    @test istril(S0, -1)
+    @test isone(SymTridiagonal([[1 0; 5 1], [1 0; -3 1]], [Z]))
+
+    S = SymTridiagonal([[1 2; 3im 4], [5 0; 6im 7], [1 1; 2im 3]], [[1 2; 3 4] .+ 0im, [2 0; 1 2] .+ 0im])
+    band = [(i, j) for i in 1:3, j in 1:3 if abs(i - j) <= 1]
+    @test isreal(S)
+    @test ishermitian(S)
+    A = copy(S')
+    @test all(A[i,j] == S[j,i]' for (i, j) in band)
+    x, y = [[1, 2], [3, -1], [0, 2]], [[2, 1], [1, 1], [-1, 3]]
+    @test dot(x, S, y) == sum(dot(x[i], S[i,j], y[j]) for (i, j) in band)
+    S1 = SymTridiagonal(S.dv[1:1], S.ev[1:0])
+    @test dot(x[1:1], S1, y[1:1]) == dot(x[1], S[1,1], y[1])
+    @test opnorm(S, 1) ≈ maximum(j -> sum(norm(S[i,j]) for i in 1:3 if abs(i - j) <= 1), 1:3)
+    @test opnorm(S, Inf) ≈ maximum(i -> sum(norm(S[i,j]) for j in 1:3 if abs(i - j) <= 1), 1:3)
+
+    S = SymTridiagonal(SizedArray{(2,2)}.([[1 2; 7 3], [4 5; -6 6], [7 8; 9 2]]), SizedArray{(2,2)}.([[1 0; 2 1], [5 1; 3 0]]))
+    for (f!, k) in ((triu!, -1), (triu!, 0), (tril!, -1), (tril!, 0), (tril!, 1))
+        R = f!(copy(S), k)
+        @test all(R[i,j] == ((f! === triu! ? j - i >= k : j - i <= k) ? S[i,j] : zero(S[i,j])) for i in 1:3, j in 1:3)
+    end
+end
+
 @testset "Issue 12068" begin
     @test SymTridiagonal([1, 2], [0])^3 == [1 0; 0 8]
 end

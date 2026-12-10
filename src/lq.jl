@@ -188,6 +188,10 @@ function lmul!(A::LQ, B::AbstractVecOrMat)
     lmul!(LowerTriangular(A.L), view(lmul!(A.Q, B), 1:size(A,1), axes(B,2)))
     return B
 end
+function rmul!(B::AbstractMatrix, A::LQ)
+    checksquare(A)
+    rmul!(rmul!(B, LowerTriangular(A.factors)), A.Q)
+end
 function *(A::LQ{TA}, B::AbstractVecOrMat{TB}) where {TA,TB}
     S, TAB = _qmul_eltypes(TA, TB)
     _cut_B(lmul!(convert(Factorization{S}, A), copy_similar(B, TAB)), 1:size(A,1))

@@ -408,8 +408,8 @@ function Base.replace_in_print_matrix(A::Union{LowerTriangular,UnitLowerTriangul
     return i >= j ? s : Base.replace_with_centered_mark(s)
 end
 
-istril(A::UnitLowerTriangular, k::Integer=0) = k >= 0
-istriu(A::UnitUpperTriangular, k::Integer=0) = k <= 0
+istril(A::UnitLowerTriangular, k::Integer=0) = isempty(A) || k >= 0
+istriu(A::UnitUpperTriangular, k::Integer=0) = isempty(A) || k <= 0
 Base.@constprop :aggressive function istril(A::LowerTriangular, k::Integer=0)
     k >= 0 && return true
     return _istril(A, k)
@@ -443,9 +443,9 @@ istriu(A::Adjoint, k::Integer=0) = istril(A.parent, -k)
 istriu(A::Transpose, k::Integer=0) = istril(A.parent, -k)
 
 istril(U::UpperTriangular, k::Integer=0) = istril(parent(U), max(-1, k))
-istril(U::UnitUpperTriangular, k::Integer=0) = k < 0 ? false : istril(parent(U), k)
+istril(U::UnitUpperTriangular, k::Integer=0) = !isempty(U) && k < 0 ? false : istril(parent(U), k)
 istriu(U::LowerTriangular, k::Integer=0) = istriu(parent(U), min(1, k))
-istriu(U::UnitLowerTriangular, k::Integer=0) = k > 0 ? false : istriu(parent(U), k)
+istriu(U::UnitLowerTriangular, k::Integer=0) = !isempty(U) && k > 0 ? false : istriu(parent(U), k)
 
 function tril!(A::UpperTriangular{T}, k::Integer=0) where {T}
     if k < 0
@@ -1503,17 +1503,32 @@ _oneunit(::Type) = nothing
 _oneunit(oA, A, i) = oA
 _oneunit(::Nothing, A, i) = oneunit(A[i,i])
 
+# The rows in which column `j` of `B` may be nonzero, so that the kernels skip the zeros of a
+# triangular `B` as well. They are only skipped if the triangle of `A` is finite, as otherwise
+# its products with these zeros give NaN, as in the dense product.
+_nzrows(B, j) = firstindex(B, 1):lastindex(B, 1)
+_nzrows(B::UpperOrUnitUpperTriangular, j) = firstindex(B, 1):j
+_nzrows(B::LowerOrUnitLowerTriangular, j) = j:lastindex(B, 1)
+_skipzeros(A, uploc, unit, B) = false
+function _skipzeros(A::AbstractMatrix{<:Number}, uploc, unit, ::UpperOrLowerTriangular)
+    for j in axes(A, 2), i in (uploc == 'U' ? (firstindex(A, 1):j - unit) : (j + unit:lastindex(A, 1)))
+        isfinite(A[i,j]) || return false
+    end
+    return true
+end
 function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
     require_one_based_indexing(C, A, B)
     matmul_size_check(size(C), size(A), size(B))
     oA = _oneunit(eltype(A))
     unit = isunitc == 'U'
+    skipB = _skipzeros(A, uploc, unit, B)
     @inbounds if uploc == 'U'
         if tfun === identity
             for j in axes(B,2)
+                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
                 for i in axes(A,1)
                     Cij = (unit ? _oneunit(oA, A, i) : A[i,i]) * B[i,j]
-                    for k in i + 1:lastindex(B,1)
+                    for k in (i + 1:lastindex(B,1)) ∩ rB
                         Cij += A[i,k] * B[k,j]
                     end
                     C[i,j] = Cij
@@ -1521,9 +1536,10 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::Abs
             end
         else # tfun in (transpose, adjoint)
             for j in axes(B,2)
+                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
                 for i in reverse(axes(B,1))
                     Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                    for k in firstindex(B,1):i - 1
+                    for k in (firstindex(B,1):i - 1) ∩ rB
                         Cij += tfun(A[k,i]) * B[k,j]
                     end
                     C[i,j] = Cij
@@ -1533,9 +1549,10 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::Abs
     else # uploc == 'L'
         if tfun === identity
             for j in axes(B,2)
+                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
                 for i in reverse(axes(A,1))
                     Cij = (unit ? _oneunit(oA, A, i) : A[i,i]) * B[i,j]
-                    for k in firstindex(B,1):i - 1
+                    for k in (firstindex(B,1):i - 1) ∩ rB
                         Cij += A[i,k] * B[k,j]
                     end
                     C[i,j] = Cij
@@ -1543,9 +1560,10 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::Abs
             end
         else # tfun in (transpose, adjoint)
             for j in axes(B,2)
+                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
                 for i in axes(A,2)
                     Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                    for k in i + 1:lastindex(B,1)
+                    for k in (i + 1:lastindex(B,1)) ∩ rB
                         Cij += tfun(A[k,i]) * B[k,j]
                     end
                     C[i,j] = Cij
@@ -1562,11 +1580,13 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
     A = parent(xA)
     oA = _oneunit(eltype(A))
     unit = isunitc == 'U'
+    skipB = _skipzeros(A, uploc, unit, B)
     @inbounds if uploc == 'U'
         for j in axes(B,2)
+            rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
             for i in axes(A,1)
                 Cij = (unit ? _oneunit(oA, A, i) : conj(A[i,i])) * B[i,j]
-                for k in i + 1:lastindex(B,1)
+                for k in (i + 1:lastindex(B,1)) ∩ rB
                     Cij += conj(A[i,k]) * B[k,j]
                 end
                 C[i,j] = Cij
@@ -1574,9 +1594,10 @@ function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA:
         end
     else # uploc == 'L'
         for j in axes(B,2)
+            rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
             for i in reverse(axes(A,1))
                 Cij = (unit ? _oneunit(oA, A, i) : conj(A[i,i])) * B[i,j]
-                for k in firstindex(B,1):i - 1
+                for k in (firstindex(B,1):i - 1) ∩ rB
                     Cij += conj(A[i,k]) * B[k,j]
                 end
                 C[i,j] = Cij
@@ -1802,6 +1823,8 @@ function _mattridiv_bydots!(C, upper::Bool, unit::Bool, f::F, trans::Bool, A, B,
             unit || (iszero(B[j,j]) && throw(SingularException(j)))
             C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : f(B[j,j]))
         end
+        unit || (iszero(B[j,j]) && throw(SingularException(j)))
+        C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : f(B[j,j]))
     end
     return C
 end
