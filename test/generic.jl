@@ -301,9 +301,9 @@ end
         @test norm(0, 0) == 0
     end
 
-    @test !issymmetric(NaN16)
-    @test !issymmetric(NaN32)
-    @test !issymmetric(NaN)
+    @test issymmetric(NaN16)
+    @test issymmetric(NaN32)
+    @test issymmetric(NaN)
     @test norm(NaN)    === NaN
     @test norm(NaN, 0) === NaN
 end
@@ -1130,6 +1130,14 @@ end
     B = view(M, 2:4, 1:1)
     copytrito!(B, A, 'L')
     @test B == A2
+end
+
+@testset "issymmetric/ishermitian for Numbers" begin
+    fsym(x) = Val(issymmetric(x))
+    @test @inferred(fsym(2)) isa Val{true}
+    @test @inferred(fsym(2im)) isa Val{true}
+    fherm(x) = Val(ishermitian(x))
+    @test @inferred(fherm(2)) isa Val{true}
 end
 
 @testset "isapprox for Arrays" begin
