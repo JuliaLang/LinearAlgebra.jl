@@ -1197,8 +1197,30 @@ _trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::AbstractMatrix) =
     generic_trimatmul!(C, uplo_char(A), isunit_char(A), _wrapperop(parent(A)), _unwrap_at(parent(A)), B)
 _trimul!(C::AbstractMatrix, A::AbstractMatrix, B::UpperOrLowerTriangular) =
     generic_mattrimul!(C, uplo_char(B), isunit_char(B), _wrapperop(parent(B)), A, _unwrap_at(parent(B)))
-_trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::UpperOrLowerTriangular) =
+function _trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::UpperOrLowerTriangular)
+    _usetrisyrk(C, A, B) && return _trisyrk!(C, A, B)
     generic_trimatmul!(C, uplo_char(A), isunit_char(A), _wrapperop(parent(A)), _unwrap_at(parent(A)), B)
+end
+# The product of a triangular matrix and its adjoint is Hermitian, and the product with its
+# transpose is symmetric if the eltype is commutative, so only its upper triangle is computed, as
+# in `herk` and `syrk` for dense matrices. This is done unless BLAS applies, and unless the
+# factors have infinite or NaN entries, whose products with their zeros give NaN as in the dense
+# product.
+_syrkparent(P) = nothing
+_syrkparent(P::Union{Adjoint,Transpose{<:Union{Real,Complex}}}) = parent(P)
+_usetrisyrk(C, A, B) = false
+# (one factor is the adjoint or transpose of the other if both refer to the same triangle of the
+# same array)
+_usetrisyrk(C, A::UpperOrLowerTriangular{<:Number}, B::UpperOrLowerTriangular{<:Number}) =
+    uplo_char(A) == uplo_char(B) && isunit_char(A) == isunit_char(B) &&
+        (_syrkparent(parent(B)) === parent(A) || _syrkparent(parent(A)) === parent(B)) && all(isfinite, A)
+_usetrisyrk(C::StridedMatrix{T}, A::UpperOrLowerTriangular{T,<:StridedMaybeAdjOrTransMat},
+    B::UpperOrLowerTriangular{T,<:StridedMaybeAdjOrTransMat}) where {T<:BlasFloat} = false
+function _trisyrk!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::UpperOrLowerTriangular)
+    aat = _syrkparent(parent(B)) === parent(A)
+    conjugate = (aat ? parent(B) : parent(A)) isa Adjoint
+    return copytri!(generic_syrk!(C, aat ? A : B, conjugate, aat, true, false), 'U', conjugate)
+end
 # disambiguation with AbstractTriangular
 _trimul!(C::AbstractMatrix, A::UpperOrLowerTriangular, B::AbstractTriangular) =
     generic_trimatmul!(C, uplo_char(A), isunit_char(A), _wrapperop(parent(A)), _unwrap_at(parent(A)), B)
