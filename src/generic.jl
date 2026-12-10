@@ -469,8 +469,8 @@ julia> triu(a,-3)
 """
 triu(M::AbstractMatrix, k::Integer = 0) = _triu(M, Val(haszero(eltype(M))), k)
 function _triu(M::AbstractMatrix, ::Val{true}, k::Integer)
-    d = similar(M)
-    A = triu!(d,k)
+    d = similar(M, eltype(M), axes(M))
+    A = triu!(d, k)
     if iszero(k)
         copytrito!(A, M, 'U')
     else
@@ -482,11 +482,11 @@ function _triu(M::AbstractMatrix, ::Val{true}, k::Integer)
     return A
 end
 function _triu(M::AbstractMatrix, ::Val{false}, k::Integer)
-    d = similar(M)
+    d = similar(M, eltype(M), axes(M))
     # since the zero would need to be evaluated from the elements,
     # we copy the array to avoid undefined references in triu!
     copy!(d, M)
-    A = triu!(d,k)
+    A = triu!(d, k)
     return A
 end
 
@@ -521,8 +521,8 @@ julia> tril(a,-3)
 """
 tril(M::AbstractMatrix,k::Integer=0) = _tril(M, Val(haszero(eltype(M))), k)
 function _tril(M::AbstractMatrix, ::Val{true}, k::Integer)
-    d = similar(M)
-    A = tril!(d,k)
+    d = similar(M, eltype(M), axes(M))
+    A = tril!(d, k)
     if iszero(k)
         copytrito!(A, M, 'L')
     else
@@ -534,11 +534,11 @@ function _tril(M::AbstractMatrix, ::Val{true}, k::Integer)
     return A
 end
 function _tril(M::AbstractMatrix, ::Val{false}, k::Integer)
-    d = similar(M)
+    d = similar(M, eltype(M), axes(M))
     # since the zero would need to be evaluated from the elements,
     # we copy the array to avoid undefined references in tril!
     copy!(d, M)
-    A = tril!(d,k)
+    A = tril!(d, k)
     return A
 end
 
