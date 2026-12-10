@@ -600,6 +600,16 @@ end
     @test Matrix(cholesky(C)) ≈ C
 end
 
+@testset "non-real diagonal of the parent of a quaternion Hermitian matrix" begin
+    Q(s, i = 0.0, j = 0.0, k = 0.0) = Quaternion(s, i, j, k)
+    b = Q(2.0, 0.0, 1.0)
+    M = [Q(4.0, 3.0) b; b' Q(6.0, 0.0, 0.0, 1.0)]
+    for uplo in (:U, :L)
+        U = cholesky(Hermitian(M, uplo)).U
+        @test U'U ≈ [Q(4.0) b; b' Q(6.0)]
+    end
+end
+
 @testset "constructing a Cholesky factor from a triangular matrix" begin
     A = [1.0 2.0; 3.0 4.0]
     let
@@ -723,6 +733,31 @@ end
         @test T[;;] / F == T[;;]
         @test_throws DimensionMismatch ones(T, 0, 1) / F
         uplo == :U ? (@test F.U'F.U == A) : (@test F.L*F.L' == A)
+    end
+end
+
+@testset "pivoted cholesky of generic matrices with NaN pivots" begin
+    for uplo in (:U, :L)
+        # a NaN on the diagonal, and one off the diagonal only, which gives a NaN pivot later
+        for M in (BigFloat[4 1 0; 1 NaN 2; 0 2 9], BigFloat[4 1 0; 1 5 NaN; 0 NaN 9])
+            A = Hermitian(M, uplo)
+            F = cholesky(A, RowMaximum(); check=false)
+            @test !isposdef(F) && F.rank < 3
+            @test_throws RankDeficientException cholesky(A, RowMaximum())
+        end
+    end
+end
+
+@testset "issue #1922: NaN pivots" begin
+    for T in (Float64, ComplexF64), uplo in (:U, :L)
+        # a NaN on the diagonal, and one off the diagonal only, with the first NaN pivot
+        for (M, k) in ((T[4 1 0; 1 NaN 2; 0 2 9], 2), (T[4 1 0; 1 5 NaN; 0 NaN 9], 3))
+            A = Hermitian(M, uplo)
+            Ab = Hermitian(big.(M), uplo)
+            @test !isposdef(A) && !isposdef(Ab)
+            @test cholesky(A; check=false).info == cholesky(Ab; check=false).info == k
+            @test_throws PosDefException cholesky(A)
+        end
     end
 end
 

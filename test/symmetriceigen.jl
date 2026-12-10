@@ -42,6 +42,16 @@ using LinearAlgebra: DivideAndConquer, QRIteration, RobustRepresentations
     @test eigvals(A, BPD; sortby=sf) ≈ eigvals(A, C; sortby=sf)
 end
 
+@testset "Cholesky-based generalized eigenproblem with a non-real stored diagonal" begin
+    B = ComplexF64[2 1; 1 2]
+    for (uplo, M) in ((:U, ComplexF64[2+3im 1+im; 0 3]), (:L, ComplexF64[2+3im 0; 1-im 3]))
+        # Hermitian(M, uplo) == [2 1+im; 1-im 3], and det(A - λB) = 3λ² - 8λ + 4
+        H = Hermitian(M, uplo)
+        @test eigvals(H, cholesky(B)) ≈ [2/3, 2]
+        @test eigen(H, cholesky(B)).values ≈ [2/3, 2]
+    end
+end
+
 @testset "issue #49533" begin
     # eigenvalue sorting
     sf = x->(imag(x),real(x))
@@ -218,6 +228,14 @@ end
     testeigvecs(H, vals)
     testeigvecs(H, vals[1:2])
     testeigvecs(H, @view vals[2:2])
+end
+
+@testset "eigen of a 1x1 Hermitian tridiagonal matrix with non-real stored diagonal" begin
+    T = Hermitian(Tridiagonal(ComplexF64[], ComplexF64[2+3im], ComplexF64[]))
+    E = eigen(T)
+    @test E.values isa Vector{Float64}
+    @test E.values ≈ [2]
+    @test T * E.vectors ≈ E.vectors * Diagonal(E.values)
 end
 
 end # module TestSymmetricEigen

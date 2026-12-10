@@ -185,23 +185,30 @@ cholcopy(A::AbstractMatrix) = eigencopy_oftype(A, choltype(A))
 ## BLAS/LAPACK element types
 function _chol!(A::StridedMatrix{<:BlasFloat}, ::Type{UpperTriangular})
     C, info = LAPACK.potrf!('U', A)
-    return UpperTriangular(C), info
+    return UpperTriangular(C), _nanpivot(C, info)
 end
 function _chol!(A::StridedMatrix{<:BlasFloat}, ::Type{LowerTriangular})
     C, info = LAPACK.potrf!('L', A)
-    return LowerTriangular(C), info
+    return LowerTriangular(C), _nanpivot(C, info)
+end
+# LAPACK's test for a positive pivot misses NaN, which the generic factorization rejects. A NaN
+# in the factorized triangle reaches the diagonal of the factor, at the first NaN pivot.
+function _nanpivot(C, info)
+    iszero(info) || return info
+    k = findfirst(isnan, diagview(C))
+    return k === nothing ? info : convert(BlasInt, k)
 end
 
 ## Non BLAS/LAPACK element types (generic)
 function _chol!(A::AbstractMatrix, ::Type{UpperTriangular})
     require_one_based_indexing(A)
     n = checksquare(A)
-    realdiag = eltype(A) <: Complex
+    scalardiag = eltype(A) <: Number
     @inbounds begin
         for k = 1:n
-            Akk = realdiag ? real(A[k,k]) : A[k,k]
+            Akk = scalardiag ? real(A[k,k]) : A[k,k]
             for i = 1:k - 1
-                Akk -= realdiag ? abs2(A[i,k]) : A[i,k]'A[i,k]
+                Akk -= scalardiag ? abs2(A[i,k]) : A[i,k]'A[i,k]
             end
             A[k,k] = Akk
             Akk, info = _chol!(Akk, UpperTriangular)
@@ -223,12 +230,12 @@ end
 function _chol!(A::AbstractMatrix, ::Type{LowerTriangular})
     require_one_based_indexing(A)
     n = checksquare(A)
-    realdiag = eltype(A) <: Complex
+    scalardiag = eltype(A) <: Number
     @inbounds begin
         for k = 1:n
-            Akk = realdiag ? real(A[k,k]) : A[k,k]
+            Akk = scalardiag ? real(A[k,k]) : A[k,k]
             for i = 1:k - 1
-                Akk -= realdiag ? abs2(A[k,i]) : A[k,i]*A[k,i]'
+                Akk -= scalardiag ? abs2(A[k,i]) : A[k,i]*A[k,i]'
             end
             A[k,k] = Akk
             Akk, info = _chol!(Akk, LowerTriangular)
@@ -316,7 +323,8 @@ function _cholpivoted!(A::AbstractMatrix, ::Type{UpperTriangular}, tol::Real, ch
         # first step
         Akk, q = findmax(i -> real(A[i,i]), 1:n)
         stop = tol < 0 ? eps(rTA)*n*abs(Akk) : tol
-        Akk ≤ stop && return A, piv, convert(BlasInt, 0), convert(BlasInt, 1)
+        # stop at a pivot that is too small, or NaN, as LAPACK does
+        !(Akk > stop) && return A, piv, convert(BlasInt, 0), convert(BlasInt, 1)
         # swap
         _swap_rowcols!(A, UpperTriangular, n, 1, q)
         piv[1], piv[q] = piv[q], piv[1]
@@ -332,7 +340,7 @@ function _cholpivoted!(A::AbstractMatrix, ::Type{UpperTriangular}, tol::Real, ch
                 temp[j] = real(A[j,j]) - dots[j]
             end
             Akk, q = findmax(j -> temp[j], k:n)
-            Akk ≤ stop && return A, piv, convert(BlasInt, k - 1), convert(BlasInt, 1)
+            !(Akk > stop) && return A, piv, convert(BlasInt, k - 1), convert(BlasInt, 1)
             q += k - 1
             # swap
             _swap_rowcols!(A, UpperTriangular, n, k, q)
@@ -366,7 +374,8 @@ function _cholpivoted!(A::AbstractMatrix, ::Type{LowerTriangular}, tol::Real, ch
         # first step
         Akk, q = findmax(i -> real(A[i,i]), 1:n)
         stop = tol < 0 ? eps(rTA)*n*abs(Akk) : tol
-        Akk ≤ stop && return A, piv, convert(BlasInt, 0), convert(BlasInt, 1)
+        # stop at a pivot that is too small, or NaN, as LAPACK does
+        !(Akk > stop) && return A, piv, convert(BlasInt, 0), convert(BlasInt, 1)
         # swap
         _swap_rowcols!(A, LowerTriangular, n, 1, q)
         piv[1], piv[q] = piv[q], piv[1]
@@ -382,7 +391,7 @@ function _cholpivoted!(A::AbstractMatrix, ::Type{LowerTriangular}, tol::Real, ch
                 temp[j] = real(A[j,j]) - dots[j]
             end
             Akk, q = findmax(i -> temp[i], k:n)
-            Akk ≤ stop && return A, piv, convert(BlasInt, k-1), convert(BlasInt, 1)
+            !(Akk > stop) && return A, piv, convert(BlasInt, k-1), convert(BlasInt, 1)
             q += k - 1
             # swap
             _swap_rowcols!(A, LowerTriangular, n, k, q)
