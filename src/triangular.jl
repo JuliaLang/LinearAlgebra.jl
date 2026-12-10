@@ -1640,23 +1640,12 @@ _ustrip(a::AbstractArray) = _ustrip.(a)
 # in the transpose and conjugate transpose naive substitution variants,
 # accumulating in z rather than b[j,k] significantly improves performance as of Dec 2015
 
-# The rows in which column `j` of `B`, and the columns in which row `i` of `A`, may be nonzero. A
-# solution vanishes ahead of the first nonzero of the right hand side in the order of the solve, and
-# the kernels skip the products with these zeros. They only do so if the triangle of the divisor is
-# finite, as otherwise these products give NaN, as in the dense solve.
-_nzrows(B, j) = firstindex(B, 1):lastindex(B, 1)
-_nzrows(B::UpperOrUnitUpperTriangular, j) = firstindex(B, 1):j
-_nzrows(B::LowerOrUnitLowerTriangular, j) = j:lastindex(B, 1)
+# The columns in which row `i` of `A` may be nonzero, like `_nzrows`. A solution vanishes ahead of
+# the first nonzero of the right hand side in the order of the solve, and the division kernels skip
+# the products with these zeros if the triangle of the divisor is finite (see `_skipzeros`).
 _nzcols(A, i) = firstindex(A, 2):lastindex(A, 2)
 _nzcols(A::UpperOrUnitUpperTriangular, i) = i:lastindex(A, 2)
 _nzcols(A::LowerOrUnitLowerTriangular, i) = firstindex(A, 2):i
-_skipzeros(A, uploc, unit, B) = false
-function _skipzeros(A::AbstractMatrix{<:Number}, uploc, unit, ::UpperOrLowerTriangular)
-    for j in axes(A, 2), i in (uploc == 'U' ? (firstindex(A, 1):j - unit) : (j + unit:lastindex(A, 1)))
-        isfinite(A[i,j]) || return false
-    end
-    return true
-end
 
 # C = f.(A) \ B, with A upper or lower triangular, through updates of whole columns of C. The
 # first pivot is solved from B, and its update converts the rest of the column of C to the units
@@ -1758,8 +1747,6 @@ function _mattridiv_bydots!(C, upper::Bool, unit::Bool, f::F, trans::Bool, A, B,
             unit || (iszero(B[j,j]) && throw(SingularException(j)))
             C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : f(B[j,j]))
         end
-        unit || (iszero(B[j,j]) && throw(SingularException(j)))
-        C[i,j] = Aij / (unit ? _oneunit(oB, B, j) : f(B[j,j]))
     end
     return C
 end
