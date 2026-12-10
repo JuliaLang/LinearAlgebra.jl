@@ -1516,178 +1516,91 @@ function _skipzeros(A::AbstractMatrix{<:Number}, uploc, unit, ::UpperOrLowerTria
     end
     return true
 end
-function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
-    require_one_based_indexing(C, A, B)
-    matmul_size_check(size(C), size(A), size(B))
+# C = f.(A) * B, with A upper or lower triangular, through updates of whole columns of C. The
+# entries of a column are computed in an order that reads each entry of B before it is
+# overwritten, so that C may be B.
+function _trimatmul_bycols!(C, upper::Bool, unit::Bool, f::F, A, B, skipB::Bool) where {F}
     oA = _oneunit(eltype(A))
-    unit = isunitc == 'U'
-    skipB = _skipzeros(A, uploc, unit, B)
-    @inbounds if uploc == 'U'
-        if tfun === identity
-            for j in axes(B,2)
-                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
-                for i in axes(A,1)
-                    Cij = (unit ? _oneunit(oA, A, i) : A[i,i]) * B[i,j]
-                    for k in (i + 1:lastindex(B,1)) ∩ rB
-                        Cij += A[i,k] * B[k,j]
-                    end
-                    C[i,j] = Cij
-                end
-            end
-        else # tfun in (transpose, adjoint)
-            for j in axes(B,2)
-                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
-                for i in reverse(axes(B,1))
-                    Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                    for k in (firstindex(B,1):i - 1) ∩ rB
-                        Cij += tfun(A[k,i]) * B[k,j]
-                    end
-                    C[i,j] = Cij
-                end
-            end
-        end
-    else # uploc == 'L'
-        if tfun === identity
-            for j in axes(B,2)
-                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
-                for i in reverse(axes(A,1))
-                    Cij = (unit ? _oneunit(oA, A, i) : A[i,i]) * B[i,j]
-                    for k in (firstindex(B,1):i - 1) ∩ rB
-                        Cij += A[i,k] * B[k,j]
-                    end
-                    C[i,j] = Cij
-                end
-            end
-        else # tfun in (transpose, adjoint)
-            for j in axes(B,2)
-                rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
-                for i in axes(A,2)
-                    Cij = (unit ? _oneunit(oA, A, i) : tfun(A[i,i])) * B[i,j]
-                    for k in (i + 1:lastindex(B,1)) ∩ rB
-                        Cij += tfun(A[k,i]) * B[k,j]
-                    end
-                    C[i,j] = Cij
-                end
+    @inbounds for j in axes(B,2)
+        rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
+        for k in (upper ? (firstindex(B,1):1:lastindex(B,1)) : (lastindex(B,1):-1:firstindex(B,1)))
+            Bkj = B[k,j]
+            C[k,j] = (unit ? _oneunit(oA, A, k) : f(A[k,k])) * Bkj
+            k in rB || continue
+            for i in (upper ? (firstindex(A,1):k - 1) : (k + 1:lastindex(A,1)))
+                C[i,j] += f(A[i,k]) * Bkj
             end
         end
     end
     return C
+end
+# C = f.(transpose(A)) * B, with A upper or lower triangular, through inner products along the
+# columns of A. The entries of a column of C are computed in an order that reads each entry of B
+# before it is overwritten, so that C may be B.
+function _trimatmul_bydots!(C, upper::Bool, unit::Bool, f::F, A, B, skipB::Bool) where {F}
+    oA = _oneunit(eltype(A))
+    @inbounds for j in axes(B,2)
+        rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
+        for i in (upper ? (lastindex(B,1):-1:firstindex(B,1)) : (firstindex(B,1):1:lastindex(B,1)))
+            Cij = (unit ? _oneunit(oA, A, i) : f(A[i,i])) * B[i,j]
+            for k in (upper ? (firstindex(B,1):i - 1) : (i + 1:lastindex(B,1))) ∩ rB
+                Cij += f(A[k,i]) * B[k,j]
+            end
+            C[i,j] = Cij
+        end
+    end
+    return C
+end
+function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractVecOrMat) where {F<:Function}
+    require_one_based_indexing(C, A, B)
+    matmul_size_check(size(C), size(A), size(B))
+    upper, unit = uploc == 'U', isunitc == 'U'
+    skipB = _skipzeros(A, uploc, unit, B)
+    if tfun === identity
+        return _trimatmul_bycols!(C, upper, unit, identity, A, B, skipB)
+    else # tfun in (transpose, adjoint)
+        return _trimatmul_bydots!(C, upper, unit, tfun, A, B, skipB)
+    end
 end
 # conjugate cases
 function generic_trimatmul!(C::AbstractVecOrMat, uploc, isunitc, ::Function, xA::AdjOrTrans, B::AbstractVecOrMat)
     require_one_based_indexing(C, xA, B)
     matmul_size_check(size(C), size(xA), size(B))
     A = parent(xA)
-    oA = _oneunit(eltype(A))
     unit = isunitc == 'U'
-    skipB = _skipzeros(A, uploc, unit, B)
-    @inbounds if uploc == 'U'
-        for j in axes(B,2)
-            rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
-            for i in axes(A,1)
-                Cij = (unit ? _oneunit(oA, A, i) : conj(A[i,i])) * B[i,j]
-                for k in (i + 1:lastindex(B,1)) ∩ rB
-                    Cij += conj(A[i,k]) * B[k,j]
-                end
-                C[i,j] = Cij
-            end
+    return _trimatmul_bycols!(C, uploc == 'U', unit, conj, A, B, _skipzeros(A, uploc, unit, B))
+end
+
+# C = A * T, with T[k,j] = f(B[k,j]) (or f(B[j,k]) if `trans`) upper or lower triangular, through
+# updates of whole columns of C. The columns are computed in an order that reads each column of A
+# before it is overwritten, so that C may be A.
+function _mattrimul_bycols!(C, upper::Bool, unit::Bool, f::F, trans::Bool, A, B) where {F}
+    oB = _oneunit(eltype(B))
+    @inbounds for j in (upper ? (lastindex(C,2):-1:firstindex(C,2)) : (firstindex(C,2):1:lastindex(C,2)))
+        Tjj = unit ? _oneunit(oB, B, j) : f(B[j,j])
+        for i in axes(A,1)
+            C[i,j] = A[i,j] * Tjj
         end
-    else # uploc == 'L'
-        for j in axes(B,2)
-            rB = skipB ? _nzrows(B, j) : (firstindex(B, 1):lastindex(B, 1))
-            for i in reverse(axes(A,1))
-                Cij = (unit ? _oneunit(oA, A, i) : conj(A[i,i])) * B[i,j]
-                for k in (firstindex(B,1):i - 1) ∩ rB
-                    Cij += conj(A[i,k]) * B[k,j]
-                end
-                C[i,j] = Cij
+        for k in (upper ? (firstindex(A,2):j - 1) : (j + 1:lastindex(A,2)))
+            Tkj = f(trans ? B[j,k] : B[k,j])
+            for i in axes(A,1)
+                C[i,j] += A[i,k] * Tkj
             end
         end
     end
     return C
 end
-
 function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, tfun::F, A::AbstractMatrix, B::AbstractMatrix) where {F<:Function}
     require_one_based_indexing(C, A, B)
     matmul_size_check(size(C), size(A), size(B))
-    oB = _oneunit(eltype(B))
-    unit = isunitc == 'U'
-    @inbounds if uploc == 'U'
-        if tfun === identity
-            for i in axes(A,1)
-                for j in reverse(axes(B,2))
-                    Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : B[j,j])
-                    for k in firstindex(A,2):j - 1
-                        Cij += A[i,k] * B[k,j]
-                    end
-                    C[i,j] = Cij
-                end
-            end
-        else # tfun in (transpose, adjoint)
-            for i in axes(A,1)
-                for j in axes(B,1)
-                    Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : tfun(B[j,j]))
-                    for k in j + 1:lastindex(A,2)
-                        Cij += A[i,k] * tfun(B[j,k])
-                    end
-                    C[i,j] = Cij
-                end
-            end
-        end
-    else # uploc == 'L'
-        if tfun === identity
-            for i in axes(A,1)
-                for j in axes(B,2)
-                    Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : B[j,j])
-                    for k in j + 1:lastindex(A,2)
-                        Cij += A[i,k] * B[k,j]
-                    end
-                    C[i,j] = Cij
-                end
-            end
-        else # tfun in (transpose, adjoint)
-            for i in axes(A,1)
-                for j in reverse(axes(B,1))
-                    Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : tfun(B[j,j]))
-                    for k in firstindex(A,2):j - 1
-                        Cij += A[i,k] * tfun(B[j,k])
-                    end
-                    C[i,j] = Cij
-                end
-            end
-        end
-    end
-    return C
+    trans = tfun !== identity
+    return _mattrimul_bycols!(C, (uploc == 'U') != trans, isunitc == 'U', tfun, trans, A, B)
 end
 # conjugate cases
 function generic_mattrimul!(C::AbstractMatrix, uploc, isunitc, ::Function, A::AbstractMatrix, xB::AdjOrTrans)
     require_one_based_indexing(C, A, xB)
     matmul_size_check(size(C), size(A), size(xB))
-    B = parent(xB)
-    oB = _oneunit(eltype(B))
-    unit = isunitc == 'U'
-    @inbounds if uploc == 'U'
-        for i in axes(A,1)
-            for j in reverse(axes(B,2))
-                Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : conj(B[j,j]))
-                for k in firstindex(A,2):j - 1
-                    Cij += A[i,k] * conj(B[k,j])
-                end
-                C[i,j] = Cij
-            end
-        end
-    else # uploc == 'L'
-        for i in axes(A,1)
-            for j in axes(B,2)
-                Cij = A[i,j] * (unit ? _oneunit(oB, B, j) : conj(B[j,j]))
-                for k in j + 1:lastindex(A,2)
-                    Cij += A[i,k] * conj(B[k,j])
-                end
-                C[i,j] = Cij
-            end
-        end
-    end
-    return C
+    return _mattrimul_bycols!(C, uploc == 'U', isunitc == 'U', conj, false, A, parent(xB))
 end
 
 #Generic solver using naive substitution
