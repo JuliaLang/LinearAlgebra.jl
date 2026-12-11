@@ -77,6 +77,15 @@ b1 = bitrand(s1, s2)
 b2 = bitrand(s3, s4)
 @check_bit_operation kron(b1, b2) BitMatrix
 
+@testset "issue #1878" begin
+    for a in (BitVector([false, true]), BitMatrix([true false; false true]))
+        expected = kron(Array(a), Array(a))
+        R = trues(size(expected))
+        kron!(R, a, a)
+        @test R == expected
+    end
+end
+
 b1 = bitrand(v1)
 @check_bit_operation diff(b1) Vector{Int}
 
