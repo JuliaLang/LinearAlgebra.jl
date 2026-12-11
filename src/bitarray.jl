@@ -99,7 +99,12 @@ qr(A::BitMatrix) = qr(float(A))
     Rc = R.chunks
     bc = b.chunks
     for j = 1:m
-        a[j] && Base.copy_chunks!(Rc, (j-1)*n+1, bc, 1, n)
+        offset = (j-1)*n + 1
+        if a[j]
+            Base.copy_chunks!(Rc, offset, bc, 1, n)
+        else
+            Base.fill_chunks!(Rc, false, offset, n)
+        end
     end
     return R
 end
@@ -107,7 +112,7 @@ end
 function kron(a::BitVector, b::BitVector)
     m = length(a)
     n = length(b)
-    R = falses(checked_mul(n, m))
+    R = BitVector(undef, checked_mul(n, m))
     return @inbounds kron!(R, a, b)
 end
 
@@ -119,9 +124,11 @@ function kron!(R::BitMatrix, a::BitMatrix, b::BitMatrix)
     for i = 1:mA
         ri = (1:mB) .+ ((i-1)*mB)
         for j = 1:nA
+            rj = (1:nB) .+ ((j-1)*nB)
             if a[i,j]
-                rj = (1:nB) .+ ((j-1)*nB)
                 R[ri,rj] = b
+            else
+                fill!(view(R, ri, rj), false)
             end
         end
     end
@@ -131,7 +138,7 @@ end
 function kron(a::BitMatrix, b::BitMatrix)
     dims = _kronsize(a, b)
     checked_mul(dims...) # The total bit count must also fit in Int.
-    R = falses(dims)
+    R = BitMatrix(undef, dims)
     return @inbounds kron!(R, a, b)
 end
 
