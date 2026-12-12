@@ -1307,16 +1307,23 @@ function ldiv!(c::AbstractVecOrMat, A::Bidiagonal, b::AbstractVecOrMat)
     zi = findfirst(iszero, A.dv)
     isnothing(zi) || throw(SingularException(zi))
 
-    @inbounds for j in axes(b,2)
-        if A.uplo == 'L' #do colwise forward substitution
-            c[1,j] = bi1 = A.dv[1] \ b[1,j]
-            for i in eachindex(A.dv)[2:end]
-                c[i,j] = bi1 = A.dv[i] \ (b[i,j] - A.ev[i - 1] * bi1)
+    # sweep each row across a block of columns: the columns are independent, whereas
+    # each column on its own is a chain of dependent operations
+    dv, ev = A.dv, A.ev
+    @inbounds for js in Iterators.partition(axes(b,2), 16)
+        if A.uplo == 'L'
+            for j in js
+                c[1,j] = dv[1] \ b[1,j]
             end
-        else #do colwise backward substitution
-            c[N,j] = bi1 = A.dv[N] \ b[N,j]
-            for i in reverse(eachindex(A.ev))
-                c[i,j] = bi1 = A.dv[i] \ (b[i,j] - A.ev[i] * bi1)
+            for i in 2:N, j in js
+                c[i,j] = dv[i] \ (b[i,j] - ev[i-1] * c[i-1,j])
+            end
+        else
+            for j in js
+                c[N,j] = dv[N] \ b[N,j]
+            end
+            for i in N-1:-1:1, j in js
+                c[i,j] = dv[i] \ (b[i,j] - ev[i] * c[i+1,j])
             end
         end
     end
