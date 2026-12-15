@@ -756,8 +756,8 @@ end
     @test triu(lbd, 1) == ubd
     @test tril(ubd, -1) == ubd
     @test tril(lbd, -1) == ubd
-    @test_throws ArgumentError triu(ubd)
-    @test_throws ArgumentError tril(ubd)
+    @test triu(ubd) == ubd
+    @test tril(ubd) == ubd
     @test sum(ubd) == 0.0
     @test reduce(+, ubd) == 0.0
     @test reduce(+, ubd, dims=1) == zeros(1, 0)
