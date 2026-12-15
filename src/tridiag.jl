@@ -1205,13 +1205,17 @@ function ldiv!(A::Tridiagonal, B::AbstractVecOrMat)
             end
         end
         iszero(d[n]) && checknonsingular(n)
-        # backward substitution
-        for j in 1:nrhs
-            B[n,j] /= d[n]
-            if n > 1
-                B[n-1,j] = (B[n-1,j] - du[n-1]*B[n,j])/d[n-1]
+        # backward substitution, sweeping each row across a block of columns
+        for js in Iterators.partition(1:nrhs, 16)
+            for j in js
+                B[n,j] /= d[n]
             end
-            for i in n-2:-1:1
+            if n > 1
+                for j in js
+                    B[n-1,j] = (B[n-1,j] - du[n-1]*B[n,j])/d[n-1]
+                end
+            end
+            for i in n-2:-1:1, j in js
                 B[i,j] = (B[i,j] - du[i]*B[i+1,j] - dl[i]*B[i+2,j]) / d[i]
             end
         end

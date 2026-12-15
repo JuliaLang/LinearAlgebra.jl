@@ -763,21 +763,27 @@ function ldiv!(A::LU{T,Tridiagonal{T,V}}, B::AbstractVecOrMat) where {T,V}
     du = A.factors.du
     du2 = A.factors.du2
     ipiv = A.ipiv
-    @inbounds begin
-        for j = 1:nrhs
-            for i = 1:n-1
-                ip = ipiv[i]
+    # sweep each row across a block of columns: the columns are independent, whereas
+    # each column on its own is a chain of dependent operations
+    @inbounds for js in Iterators.partition(1:nrhs, 16)
+        for i = 1:n-1
+            ip = ipiv[i]
+            for j in js
                 tmp = B[i+1-ip+i,j] - dl[i]*B[ip,j]
                 B[i,j] = B[ip,j]
                 B[i+1,j] = tmp
             end
+        end
+        for j in js
             B[n,j] /= d[n]
-            if n > 1
+        end
+        if n > 1
+            for j in js
                 B[n-1,j] = (B[n-1,j] - du[n-1]*B[n,j])/d[n-1]
             end
-            for i = n-2:-1:1
-                B[i,j] = (B[i,j] - du[i]*B[i+1,j] - du2[i]*B[i+2,j])/d[i]
-            end
+        end
+        for i = n-2:-1:1, j in js
+            B[i,j] = (B[i,j] - du[i]*B[i+1,j] - du2[i]*B[i+2,j])/d[i]
         end
     end
     return B
@@ -797,19 +803,25 @@ function ldiv!(transA::TransposeFactorization{<:Any,<:LU{T,Tridiagonal{T,V}}}, B
     du = A.factors.du
     du2 = A.factors.du2
     ipiv = A.ipiv
-    @inbounds begin
-        for j = 1:nrhs
+    @inbounds for js in Iterators.partition(1:nrhs, 16)
+        for j in js
             B[1,j] /= d[1]
-            if n > 1
+        end
+        if n > 1
+            for j in js
                 B[2,j] = (B[2,j] - du[1]*B[1,j])/d[2]
             end
-            for i = 3:n
-                B[i,j] = (B[i,j] - du[i-1]*B[i-1,j] - du2[i-2]*B[i-2,j])/d[i]
-            end
-            for i = n-1:-1:1
-                if ipiv[i] == i
+        end
+        for i = 3:n, j in js
+            B[i,j] = (B[i,j] - du[i-1]*B[i-1,j] - du2[i-2]*B[i-2,j])/d[i]
+        end
+        for i = n-1:-1:1
+            if ipiv[i] == i
+                for j in js
                     B[i,j] = B[i,j] - dl[i]*B[i+1,j]
-                else
+                end
+            else
+                for j in js
                     tmp = B[i+1,j]
                     B[i+1,j] = B[i,j] - dl[i]*tmp
                     B[i,j] = tmp
@@ -835,19 +847,25 @@ function ldiv!(adjA::AdjointFactorization{<:Any,<:LU{T,Tridiagonal{T,V}}}, B::Ab
     du = A.factors.du
     du2 = A.factors.du2
     ipiv = A.ipiv
-    @inbounds begin
-        for j = 1:nrhs
+    @inbounds for js in Iterators.partition(1:nrhs, 16)
+        for j in js
             B[1,j] /= conj(d[1])
-            if n > 1
+        end
+        if n > 1
+            for j in js
                 B[2,j] = (B[2,j] - conj(du[1])*B[1,j])/conj(d[2])
             end
-            for i = 3:n
-                B[i,j] = (B[i,j] - conj(du[i-1])*B[i-1,j] - conj(du2[i-2])*B[i-2,j])/conj(d[i])
-            end
-            for i = n-1:-1:1
-                if ipiv[i] == i
+        end
+        for i = 3:n, j in js
+            B[i,j] = (B[i,j] - conj(du[i-1])*B[i-1,j] - conj(du2[i-2])*B[i-2,j])/conj(d[i])
+        end
+        for i = n-1:-1:1
+            if ipiv[i] == i
+                for j in js
                     B[i,j] = B[i,j] - conj(dl[i])*B[i+1,j]
-                else
+                end
+            else
+                for j in js
                     tmp = B[i+1,j]
                     B[i+1,j] = B[i,j] - conj(dl[i])*tmp
                     B[i,j] = tmp
