@@ -670,7 +670,7 @@ For any iterable container `A` (including arrays of any dimension) of numbers (o
 element type for which `norm` is defined), compute the `p`-norm (defaulting to `p=2`) as if
 `A` were a vector of the corresponding length.
 
-The `p`-norm is defined as
+For finite, nonzero `p`, the `p`-norm is defined as
 ```math
 \\|A\\|_p = \\left( \\sum_{i=1}^n | a_i | ^p \\right)^{1/p}
 ```
@@ -683,6 +683,10 @@ the interpretation of it as a block vector in general if `p != 2`.
 mathematically valid vector norm). In particular, `norm(A, Inf)` returns the largest value
 in `abs.(A)`, whereas `norm(A, -Inf)` returns the smallest. If `A` is a matrix and `p=2`,
 then this is equivalent to the Frobenius norm.
+
+By convention, `norm(A, 0)` counts the nonzero entries of `A`. For a vector of
+finite numbers, this count is the limit of `norm(A, p)^p` as `p` approaches zero
+from above. The limit of `norm(A, p)` itself can be different.
 
 The second argument `p` is not necessarily a part of the interface for `norm`, i.e. a custom
 type may only implement `norm(A)` without second argument.
@@ -699,6 +703,9 @@ julia> v = [3, -2, 6]
 
 julia> norm(v)
 7.0
+
+julia> norm([2, 0, 0], 0)
+1.0
 
 julia> norm(v, 1)
 11.0
