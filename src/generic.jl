@@ -408,6 +408,11 @@ ldiv!(Y::AbstractArray, A::AbstractMatrix, B::AbstractArray) =
 
 Compute the cross product of two 3-vectors.
 
+For complex vectors, `cross` is linear in both arguments and conjugates neither.
+Since [`dot(_,_)`](@ref) conjugates its first argument, `dot(x, cross(x, y))`
+can be nonzero. Use `conj.(cross(x, y))` for a vector orthogonal to both
+`x` and `y` with respect to `dot`.
+
 # Examples
 ```jldoctest
 julia> a = [0;1;0]
