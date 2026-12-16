@@ -46,16 +46,13 @@ b2 = bitrand(v1)
 @check_bit_operation dot(b1, b2) Int
 
 b1 = bitrand(n1, n2)
-@test_throws ArgumentError tril(b1, -n1 - 2)
-@test_throws ArgumentError tril(b1, n2)
-@test_throws ArgumentError triu(b1, -n1)
-@test_throws ArgumentError triu(b1, n2 + 2)
-for k in (-n1 - 1):(n2 - 1)
+for k in (-n1 - 2):(n2 + 2)
     @check_bit_operation tril(b1, k) BitMatrix
-end
-for k in (-n1 + 1):(n2 + 1)
     @check_bit_operation triu(b1, k) BitMatrix
 end
+@test triu(b1, typemin(Int)) == tril(b1, typemax(Int)) == b1
+@test !any(triu(b1, typemax(Int)))
+@test !any(tril(b1, typemin(Int)))
 
 for sz = [(n1,n1), (n1,n2), (n2,n1)], (f,isf) = [(tril,istril), (triu,istriu)]
     _b1 = bitrand(sz...)
