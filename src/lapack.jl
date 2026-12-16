@@ -3586,12 +3586,12 @@ potrs!(uplo::AbstractChar, A::AbstractMatrix, B::AbstractVecOrMat)
     pstrf!(uplo, A, tol) -> (A, piv, rank, info)
 
 Computes the (upper if `uplo = U`, lower if `uplo = L`) pivoted Cholesky
-decomposition of positive-definite matrix `A` with a user-set tolerance
+decomposition of a positive semidefinite matrix `A` with a user-set tolerance
 `tol`. `A` is overwritten by its Cholesky decomposition.
 
 Returns `A`, the pivots `piv`, the rank of `A`, and an `info` code. If `info = 0`,
-the factorization succeeded. If `info = i > 0 `, then `A` is indefinite or
-rank-deficient.
+the factorization succeeded. A positive `info` indicates that the computed
+rank is deficient or that `A` is not positive semidefinite.
 """
 pstrf!(uplo::AbstractChar, A::AbstractMatrix, tol::Real)
 
