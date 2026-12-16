@@ -41,6 +41,15 @@ macro check_bit_operation(ex)
 end
 
 
+for (m, n) in ((1, 1), (7, 9), (17, 20), (65, 8))
+    B = bitrand(m, n)
+    B[1, 1] = false
+    C = trues(n, m)
+    @test transpose!(C, B) === C
+    @test C == transpose(Matrix(B))
+    @test Test._check_bitarray_consistency(C)
+end
+
 b1 = bitrand(v1)
 b2 = bitrand(v1)
 @check_bit_operation dot(b1, b2) Int
