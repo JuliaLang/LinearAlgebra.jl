@@ -236,10 +236,11 @@ end
 
 adjoint(B::Union{BitVector,BitMatrix}) = Adjoint(B)
 transpose(B::Union{BitVector,BitMatrix}) = Transpose(B)
-Base.copy(B::Adjoint{Bool,BitMatrix}) = transpose!(falses(size(B)), B.parent)
-Base.copy(B::Transpose{Bool,BitMatrix}) = transpose!(falses(size(B)), B.parent)
+Base.copy(B::Adjoint{Bool,BitMatrix}) = transpose!(BitMatrix(undef, size(B)), B.parent)
+Base.copy(B::Transpose{Bool,BitMatrix}) = transpose!(BitMatrix(undef, size(B)), B.parent)
 function transpose!(C::BitMatrix, B::BitMatrix)
     @boundscheck size(C) == reverse(size(B)) || throw(DimensionMismatch())
+    fill!(C, false) # put_8x8_chunk combines bits with |=
     l1, l2 = size(B)
 
     cgap1, cinc1 = Base._div64(l1), Base._mod64(l1)
