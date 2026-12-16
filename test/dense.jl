@@ -599,6 +599,16 @@ end
     @test Real[1 2] * Real[1.5; 2.0] == Real[5.5]
 end
 
+@testset "Diagonal matrix functions on structured inputs (#1925)" begin
+    for A in (UnitUpperTriangular([1.0 0; 0 1]), UnitLowerTriangular([1.0 0; 0 1]),
+              Symmetric(ComplexF64[1 0; 0 2]))
+        @test sin(A) ≈ sin(Matrix(A))
+        @test cos(A) ≈ cos(Matrix(A))
+    end
+    A = SymTridiagonal(ComplexF64[1, 2], ComplexF64[0])
+    @test A^(1/3) ≈ Matrix(A)^(1/3)
+end
+
 @testset "Matrix exponential" begin
     @testset "Tests for $elty" for elty in (Float32, Float64, ComplexF32, ComplexF64)
         A1  = convert(Matrix{elty}, [4 2 0; 1 4 1; 1 1 4])
