@@ -17,6 +17,15 @@ using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
 
 Random.seed!(1010)
 
+@testset "Unit triangular parents (#1918)" begin
+    for (Tri, uplo) in ((UnitUpperTriangular, :U), (UnitLowerTriangular, :L)), Wrap in (Symmetric, Hermitian)
+        A = Wrap(Tri([5 2+im; 3-im 7]), uplo)
+        for f in (copy, conj, real)
+            @test Matrix(f(A)) == f(Matrix(A))
+        end
+    end
+end
+
 # dense counterparts of Symmetric(A, uplo) and Hermitian(A, uplo), built without the wrappers
 symdense(A, uplo) = uplo == :U ? triu(A) + transpose(triu(A, 1)) : tril(A) + transpose(tril(A, -1))
 hermdense(A, uplo) = (uplo == :U ? triu(A, 1) + triu(A, 1)' : tril(A, -1) + tril(A, -1)') + Diagonal(real(diag(A)))
