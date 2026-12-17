@@ -457,7 +457,7 @@ function eigen!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, 
 end
 
 # preserve the wrapper for eigensolves with UpperHessenberg
-eigencopy_oftype(H::UpperHessenberg, S) = UpperHessenberg(eigencopy_oftype(H.data, S))
+eigencopy_oftype(H::UpperHessenberg, ::Type{S}) where {S} = UpperHessenberg(eigencopy_oftype(H.data, S))
 
 # LAPACK has no SVD for Hessenberg matrices, so use the dense one
 svd!(H::UpperHessenberg; kwargs...) = svd!(triu!(H.data, -1); kwargs...)

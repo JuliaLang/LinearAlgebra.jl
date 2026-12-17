@@ -204,7 +204,7 @@ qsize_check(Q::AbstractQ, P::AbstractQ) =
 # an array of element type `TB`: the factor is promoted only with the dimensionless
 # counterpart of `TB`, while the result has the element type of the product. Without units,
 # both coincide with `promote_type(TQ, TB)`.
-function _qmul_eltypes(TQ::Type, TB::Type)
+function _qmul_eltypes(::Type{TQ}, ::Type{TB}) where {TQ,TB}
     if TB <: Number && isconcretetype(TB)
         S = promote_type(TQ, typeof(one(TB)))
         return S, promote_op(matprod, S, TB)

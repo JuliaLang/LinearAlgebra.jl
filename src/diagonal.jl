@@ -1070,8 +1070,8 @@ function pinv(D::Diagonal{T}, tol::Real) where T
     Diagonal(Di)
 end
 
-_ortho_eltype(T) = Base.promote_op(/, T, T)
-_ortho_eltype(T::Type{<:Number}) = typeof(one(T)/one(T))
+_ortho_eltype(::Type{T}) where {T} = Base.promote_op(/, T, T)
+_ortho_eltype(::Type{T}) where {T<:Number} = typeof(one(T)/one(T))
 
 #Eigensystem
 eigvals(D::Diagonal{<:Number}; permute::Bool=true, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) = sorteig!(copy(D.diag), sortby)
