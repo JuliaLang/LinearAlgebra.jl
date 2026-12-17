@@ -367,8 +367,8 @@ eigtype(A::AbstractArray) = eigtype(_valeltype(A))
 _tohalf(::Type, x) = x
 _tohalf(::Type{<:Union{Float16,Complex{Float16}}}, x::AbstractArray{<:Real}) = convert(AbstractArray{Float16}, x)
 _tohalf(::Type{<:Union{Float16,Complex{Float16}}}, x::AbstractArray{<:Complex}) = convert(AbstractArray{ComplexF16}, x)
-_tohalf(T::Type{<:Union{Float16,Complex{Float16}}}, F::Eigen) = Eigen(_tohalf(T, F.values), _tohalf(T, F.vectors))
-_tohalf(T::Type{<:Union{Float16,Complex{Float16}}}, F::GeneralizedEigen) =
+_tohalf(::Type{T}, F::Eigen) where {T<:Union{Float16,Complex{Float16}}} = Eigen(_tohalf(T, F.values), _tohalf(T, F.vectors))
+_tohalf(::Type{T}, F::GeneralizedEigen) where {T<:Union{Float16,Complex{Float16}}} =
     GeneralizedEigen(_tohalf(T, F.values), _tohalf(T, F.vectors))
 
 """
@@ -595,7 +595,7 @@ Creates a dense copy of `A` with eltype `S` by calling `copy_similar(A, S)`.
 In the case of `Hermitian` or `Symmetric` matrices additionally retains the wrapper,
 together with the `uplo` field.
 """
-eigencopy_oftype(A, S) = copy_similar(A, S)
+eigencopy_oftype(A, ::Type{S}) where {S} = copy_similar(A, S)
 
 """
     eigvals!(A, B; sortby) -> values

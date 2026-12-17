@@ -138,8 +138,8 @@ function bunchkaufman!(A::StridedMatrix{<:BlasFloat}, rook::Bool = false; check:
     end
 end
 
-bkcopy_oftype(A, S) = eigencopy_oftype(A, S)
-function bkcopy_oftype(A::Symmetric{<:Complex}, S)
+bkcopy_oftype(A, ::Type{S}) where {S} = eigencopy_oftype(A, S)
+function bkcopy_oftype(A::Symmetric{<:Complex}, ::Type{S}) where {S}
     Symmetric(copytrito!(similar(parent(A), S, size(A)), A.data, A.uplo), _sym_uplo(A.uplo))
 end
 
