@@ -7,6 +7,10 @@ isdefined(Main, :pruned_old_LA) || @eval Main include("prune_old_LA.jl")
 using Test, LinearAlgebra, Random
 using LinearAlgebra: BlasComplex, BlasFloat, BlasReal, QRPivoted
 
+const TESTHELPERS = joinpath(@__DIR__, "testhelpers", "testhelpers.jl")
+isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
+
 n = 10
 
 # Split n into 2 parts for tests needing two matrices
@@ -223,6 +227,212 @@ end
     fact2 = schur(B)
     @test fact1.values ≈ fact2.values
     @test fact1.Z * fact1.T * fact1.Z' ≈ B
+end
+
+# For a promoted real Schur form, compute the reference eigenvalues at
+# the precision of the promoted entries, avoiding Float64 rounding in √(-bc).
+function big_real_schur(S)
+    T = big.(S.T)
+    v = complex.(big.(diag(T)))
+    for i in 1:size(T,1)-1
+        if !iszero(T[i+1,i])
+            v[i] = complex(T[i,i], sqrt(-T[i+1,i]*T[i,i+1]))
+            v[i+1] = conj(v[i])
+        end
+    end
+    return Schur(T, big.(S.Z), v)
+end
+
+@testset "Arbitrary ordschur" begin
+    N = 4
+    # Real-valued matrix, real-valued eigenvalues
+    A = randn(N,N)
+    D = Diagonal(randn(N))
+    X = (A*D)/A
+    S = schur(X)
+    p = randperm(N)
+    S1 = ordschur!(copy(S),p)
+    @test S1.values ≈ S.values[p]
+    @test diag(S1.T) ≈ S.values[p]
+    @test S1.Z*S1.T*S1.Z' ≈ X
+    # Bigfloat addendum
+    SB = Schur(big.(S.T), big.(S.Z), big.(S.values))
+    S2 = ordschur!(copy(SB),p)
+    @test S2.values ≈ SB.values[p]
+    @test diag(S2.T) ≈ diag(SB.T)[p]
+    @test S2.Z*S2.T*S2.Z' ≈ SB.Z*SB.T*SB.Z'
+
+    # Complex-valued matrix, complex-valued eigenvalues
+    A = complex.(randn(N,N),randn(N,N))
+    D = Diagonal(complex.(randn(N),randn(N)))
+    X = (A*D)/A
+    S = schur(X)
+    p = randperm(N)
+    S1 = ordschur!(copy(S),p)
+    @test S1.values ≈ S.values[p]
+    @test diag(S1.T) ≈ diag(S.T)[p]
+    @test S1.Z*S1.T*S1.Z' ≈ X
+    # Bigfloat addendum
+    SB = Schur(big.(S.T), big.(S.Z), big.(S.values))
+    S2 = ordschur!(copy(SB),p)
+    @test S2.values ≈ SB.values[p]
+    @test diag(S2.T) ≈ diag(SB.T)[p]
+    @test S2.Z*S2.T*S2.Z' ≈ SB.Z*SB.T*SB.Z'
+
+    # Real-valued matrices with complex-valued eigenvalues
+    A = randn(N,N)
+    D = zeros(N,N)
+    np = rand(1:N÷2)
+    bs = shuffle([fill(2,np); fill(1,N-2np)])
+    i = 1
+    for n in bs
+        D[i:i+n-1,i:i+n-1] = n == 1 ? randn(1,1) : begin a,b = randn(2); [a b; -b a] end
+        i += n
+    end
+    X = (A*D)/A
+    S = schur(X)
+    I = findall(i -> i == 1 || iszero(S.T[i,i-1]), 1:N)
+    bs = [I[i]:(i < length(I) ? I[i+1]-1 : N) for i in eachindex(I)]
+    p = [j for r in shuffle(bs) for j in r]
+    S1 = ordschur!(copy(S),p)
+    @test S1.values ≈ S.values[p]
+    I1 = findall(i -> i == 1 || iszero(S1.T[i,i-1]), 1:N)
+    bs1 = [I1[i]:(i < length(I1) ? I1[i+1]-1 : N) for i in eachindex(I1)]
+    @test all(sort(eigvals(S1.T[r,r]),by=imag) ≈
+              sort(S.values[p[r]],by=imag) for r in bs1)
+    @test S1.Z*S1.T*S1.Z' ≈ X
+    # Bigfloat addendum
+    SB = big_real_schur(S)
+    S2 = ordschur!(copy(SB),p)
+    @test S2.values ≈ SB.values[p]
+    I2 = findall(i -> i == 1 || iszero(S2.T[i,i-1]), 1:N)
+    bs2 = [I2[i]:(i < length(I2) ? I2[i+1]-1 : N) for i in eachindex(I2)]
+    @test all(sort(eigvals(Float64.(S2.T[r,r])),by=imag) ≈
+              sort(ComplexF64.(SB.values[p[r]]),by=imag) for r in bs2)
+    @test S2.Z*S2.T*S2.Z' ≈ SB.Z*SB.T*SB.Z'
+    i = findfirst(!isreal,S.values)
+    j = first(k for k in 1:N if k ∉ (i,i+1))
+    p = [i,j,i+1,(k for k in 1:N if k ∉ (i,i+1,j))...]
+    @test_throws ArgumentError ordschur!(copy(S),p)
+    @test_throws ArgumentError ordschur!(copy(SB),p)
+    # Complex pairs next to each other BigFloat addendum
+    N = 6
+    A = randn(N,N)
+    D = Matrix(Diagonal(randn(N)))
+    for i in (1,5)
+        a,b = randn(2)
+        D[i:i+1,i:i+1] = [a b; -b a]
+    end
+    X = (A*D)/A
+    S = schur(X)
+    I = findall(i -> i == 1 || iszero(S.T[i,i-1]), 1:N)
+    bs = [I[i]:(i < length(I) ? I[i+1]-1 : N) for i in eachindex(I)]
+    c = findall(r -> length(r) == 2, bs)
+    r = findall(r -> length(r) == 1, bs)
+    p = [bs[c[1]]...; (j for i in r for j in bs[i])...; bs[c[2]]...]
+    S = ordschur!(S,p)
+    SB = big_real_schur(S)
+    p = [1,2,5,6,3,4]
+    S2 = ordschur!(copy(SB),p)
+    @test S2.values ≈ SB.values[p]
+    @test sort(eigvals(Float64.(S2.T[1:2,1:2])),by=imag) ≈
+          sort(ComplexF64.(SB.values[1:2]),by=imag)
+    @test sort(eigvals(Float64.(S2.T[3:4,3:4])),by=imag) ≈
+          sort(ComplexF64.(SB.values[5:6]),by=imag)
+    @test S2.T[5,5] ≈ SB.values[3]
+    @test S2.T[6,6] ≈ SB.values[4]
+    @test S2.Z*S2.T*S2.Z' ≈ SB.Z*SB.T*SB.Z'
+
+    # A 2x2 block must keep its eigenvalue order: p = [2, 1] is adjacent but reversed
+    S = schur([0.0 -1; 1 0])
+    @test_throws ArgumentError ordschur!(copy(S), [2, 1])
+    # Coinciding eigenvalues can only be warned about, not separated
+    S = schur([1.0 0 0; 0 1 0; 0 0 2])
+    @test_logs (:warn, r"coinciding eigenvalues") ordschur!(copy(S), [2, 1, 3])
+end
+
+@static if COMPREHENSIVE
+@testset "ordschur Boolean views" begin
+    S = schur(Matrix(Diagonal([1., 2, 3, 4])))
+    for mask in ([true, false, true, false], BitVector([true, false, true, false]))
+        select = view(mask, :)
+        @test ordschur!(copy(S), select).values == ordschur!(copy(S), mask).values
+        @test ordschur(S, select).values == [1, 3, 2, 4]
+        @test S.values == 1:4
+        @test_throws DimensionMismatch ordschur!(copy(S), view(mask, 1:3))
+    end
+end
+
+@testset "ordschur permutation validation" begin
+    S = schur(Matrix(Diagonal([1., 2, 3])))
+    for p in ([3,2,2], [3,1,0], [3,1,4], [1,2])
+        @test_throws ArgumentError ordschur!(S, p)
+        @test diag(S.T) == S.values == 1:3
+    end
+    @test ordschur!(S, view(Int32[3,1,2], :)) === S
+    @test S.values == [3,1,2]
+end
+
+@testset "ordschur generic swaps" begin
+    for F in (BigFloat, Complex{BigFloat}), b in (0, 0.5)
+        T = F[1 b 0; 0 1 0.3; 0 0 2]
+        S = Schur(copy(T), Matrix{F}(I, 3, 3), complex.(diag(T)))
+        @test_logs (:warn, r"coinciding eigenvalues") ordschur!(S, [2, 1, 3])
+        @test S.values == diag(S.T) == [1, 1, 2]
+        @test S.Z*S.T*S.Z' ≈ T
+    end
+
+    # Move a pair to the right, then back to the left.
+    T = BigFloat[1 2 0.5; -0.5 1 0.3; 0 0 3]
+    S = Schur(copy(T), Matrix{BigFloat}(I, 3, 3), Complex{BigFloat}[1+im, 1-im, 3])
+    for (p, i) in (([3,1,2], 2), ([2,3,1], 1))
+        expected = S.values[p]
+        ordschur!(S, p)
+        @test S.T[i,i] == S.T[i+1,i+1]
+        @test S.T[i,i+1] * S.T[i+1,i] < 0
+        @test S.values ≈ expected
+        @test S.Z' * S.Z ≈ I
+        @test S.Z*S.T*S.Z' ≈ T
+    end
+
+    # Coincident 2x2 blocks give a singular Sylvester equation.
+    T = BigFloat[1 2 1 2; -0.5 1 3 4; 0 0 1 1; 0 0 -1 1]
+    v = Complex{BigFloat}[1+im, 1-im, 1+im, 1-im]
+    S = Schur(copy(T), Matrix{BigFloat}(I, 4, 4), copy(v))
+    @test_logs (:warn, r"coinciding eigenvalues") ordschur!(S, [3,4,1,2])
+    @test S.values ≈ v
+    @test S.Z*S.T*S.Z' ≈ T
+    @test S.Z' * S.Z ≈ I
+    for i in (1, 3)
+        @test S.T[i,i] == S.T[i+1,i+1]
+        @test S.T[i,i+1] * S.T[i+1,i] < 0
+    end
+end
+
+@testset "ordschur nearly real pair" begin
+    # TREXC may split the pair while moving λ to the front. Both
+    # entries must then move past μ, even on backends that split it.
+    a, λ, μ = -0.9443890241279835, -0.9440968591764483, 5.0
+    T = [μ  0.3     0.2    0.1
+         0  a       1e-12  1.2469122418416605
+         0 -1e-18   a     -0.42927539788825736
+         0  0       0      λ]
+    v = ComplexF64[μ, complex(a, 1e-15), complex(a, -1e-15), λ]
+    S = Schur(copy(T), Matrix{Float64}(I, 4, 4), copy(v))
+    p = [4,2,3,1]
+    ordschur!(S, p)
+    @test diag(S.T) ≈ real.(v[p])
+    @test S.values ≈ v[p]
+    @test S.Z*S.T*S.Z' ≈ T
+    @test S.Z' * S.Z ≈ I
+    @test T*S.Z[:,1:3] ≈ S.Z[:,1:3]*S.T[1:3,1:3]
+    if iszero(S.T[3,2])
+        @test S.values == diag(S.T)
+    else
+        @test imag(S.values[2]) ≈ sqrt(-S.T[2,3]*S.T[3,2])
+        @test S.values[3] == conj(S.values[2])
+    end
+end
 end
 
 @testset "Infs and NaNs" begin
