@@ -258,24 +258,26 @@ Schur{T}(S::Schur{T}) where {T} = S
 Schur{T}(S::Schur) where {T} = Schur(T.(S.T), T.(S.Z), T <: Real && !(eltype(S.values) <: Real) ? complex(T).(S.values) : T.(S.values))
 
 """
-    ordschur!(F::Schur, select::Union{Vector{Bool},BitVector}) -> F::Schur
+    ordschur!(F::Schur, select::AbstractVector{Bool}) -> F::Schur
 
 Same as [`ordschur`](@ref) but overwrites the factorization `F`.
 """
-function ordschur!(schur::Schur, select::Union{Vector{Bool},BitVector})
+function ordschur!(schur::Schur, select::AbstractVector{Bool})
     _, _, vals = _ordschur!(schur.T, schur.Z, select)
     schur.values[:] = vals
     return schur
 end
 
-_ordschur(T::StridedMatrix{Ty}, Z::StridedMatrix{Ty}, select::Union{Vector{Bool},BitVector}) where {Ty<:BlasFloat} =
+_ordschur(T::StridedMatrix{Ty}, Z::StridedMatrix{Ty}, select::AbstractVector{Bool}) where {Ty<:BlasFloat} =
     _ordschur!(copy(T), copy(Z), select)
 
-_ordschur!(T::StridedMatrix{Ty}, Z::StridedMatrix{Ty}, select::Union{Vector{Bool},BitVector}) where {Ty<:BlasFloat} =
-    LinearAlgebra.LAPACK.trsen!(convert(Vector{BlasInt}, select), T, Z)[1:3]
+function _ordschur!(T::StridedMatrix{Ty}, Z::StridedMatrix{Ty}, select::AbstractVector{Bool}) where {Ty<:BlasFloat}
+    length(select) == size(T, 1) || throw(DimensionMismatch("expected one selection per eigenvalue"))
+    return LAPACK.trsen!(collect(BlasInt, select), T, Z)[1:3]
+end
 
 """
-    ordschur(F::Schur, select::Union{Vector{Bool},BitVector}) -> F::Schur
+    ordschur(F::Schur, select::AbstractVector{Bool}) -> F::Schur
 
 Reorders the Schur factorization `F` of a matrix `A = Z*T*Z'` according to the logical array
 `select` returning the reordered factorization `F` object. The selected eigenvalues appear
@@ -284,16 +286,20 @@ in the leading diagonal of `F.Schur` and the corresponding leading columns of
 subspace. In the real case, a complex conjugate pair of eigenvalues must be either both
 included or both excluded via `select`.
 """
-ordschur(schur::Schur, select::Union{Vector{Bool},BitVector}) =
+ordschur(schur::Schur, select::AbstractVector{Bool}) =
     Schur(_ordschur(schur.T, schur.Z, select)...)
 
 """
-    ordschur!(S::Schur, p::AbstractVector{<:Integer}) -> F::Schur
+    ordschur!(S::Schur, p::AbstractVector{<:Integer}) -> S
 
-Reorders the Schur factorization `F` of a matrix `A = Z*T*Z'` according to the integer array
-`p` returning the reordered factorization `F` object using the algorithm in [^BD93], see also
-[^DK01]. The `i`-th diagonal entry of `F` is the `p[i]`-th diagonal element of `S`.  In the
-real case, the entries of a complex conjugate pair must appear in `p` adjacently and in increasing order.
+Reorder the Schur factorization `S` in place so that the eigenvalue at position
+`p[i]` moves to position `i`, using adjacent block exchanges [^BD93] [^DK01].
+For a real Schur form the two indices of each conjugate pair must appear
+consecutively in `p` and in increasing order.
+
+The returned eigenvalues are computed from the reordered Schur form. Roundoff
+can split a nearly real pair into two real eigenvalues. Coincident eigenvalues
+cannot be reliably distinguished, and an ill-conditioned exchange may fail.
 
 [^BD93]   Zhaojun Bai and James W. Demmel, "On swapping diagonal blocks in real Schur form,"
         Linear Algebra and its Applications Volume 186 pp 75-95, 1993
@@ -303,9 +309,7 @@ real case, the entries of a complex conjugate pair must appear in `p` adjacently
         ACM Transactions on Mathematical Software Volume 32 Issue 4 pp 521-532
         https://doi.org/10.1145/1186785.1186787
 """
-function ordschur!(S::Schur, p::AbstractVector{<:Integer}) end
-
-@views @inbounds function ordschur!(S::Schur, p::AbstractVector{<:Integer})
+function ordschur!(S::Schur, p::AbstractVector{<:Integer})
     T = S.T
     Z = S.Z
     vals = S.values
@@ -317,165 +321,166 @@ function ordschur!(S::Schur, p::AbstractVector{<:Integer}) end
         throw(ArgumentError("ordschur!: S.values has incompatible length."))
     length(p) == n ||
         throw(ArgumentError("ordschur!: permutation p must have length equal to size(S.T,1)."))
-    sort!(collect(p)) == collect(1:n) ||
-        throw(ArgumentError("ordschur!: permutation p must contain each index 1:n exactly once."))
 
-    # Identify 1x1 and 2x2 blocks
-    sizes = ones(Int, n)
-    i = 1
-    while i < n
-        if eltype(T) <: Real && !iszero(T[i+1,i])
-            sizes[i] = 2
-            sizes[i+1] = 0
-            i += 2
-        else
-            sizes[i] = 1
-            i += 1
-        end
+    # dest[i] is the requested position of the entry currently at i. Validate
+    # the entire permutation before changing either factor.
+    dest = zeros(Int, n)
+    for (k, i) in enumerate(p)
+        1 <= i <= n && iszero(dest[Int(i)]) ||
+            throw(ArgumentError("ordschur!: permutation p must contain each index 1:n exactly once."))
+        dest[Int(i)] = k
     end
-
-    # A 2x2 real Schur block must move as a unit and keep its eigenvalue order.
     if eltype(T) <: Real
-        pinv = similar(p, Int)
-        for i in 1:n
-            pinv[p[i]] = i
-        end
-        i = 1
-        while i < n
-            if sizes[i] == 2
-                pinv[i] + 1 == pinv[i+1] ||
-                    throw(ArgumentError("ordschur!: indices $i and $(i+1) belong to the same 2x2 real Schur block. They must remain adjacent in p and in increasing order."))
-                i += 2
-            else
-                i += 1
+        for i in 1:n-1
+            if !iszero(T[i+1,i]) && dest[i+1] != dest[i] + 1
+                throw(ArgumentError("ordschur!: indices $i and $(i+1) belong to the same 2x2 real Schur block. They must remain adjacent in p and in increasing order."))
             end
         end
     end
 
-    # Initial block starts and block ids per entry
-    nb = count(!iszero, sizes)
-    blocks = Vector{Int}(undef, nb)
-    block_id = zeros(Int, n)
+    work = _schur_swap_workspace(eltype(T))
+    tol = sqrt(eps(real(float(oneunit(eltype(T))))))
+    pos = 1
+    while pos <= n
+        j = findnext(==(pos), dest, pos)::Int
+        # A swap may split either real pair. Read both block boundaries
+        # from T each time. If the moving pair splits, its second entry
+        # will be moved independently on the next outer iteration.
+        while j > pos
+            i = j > pos+1 && !iszero(T[j-1,j-2]) ? j-2 : j-1
+            last = j < n && !iszero(T[j+1,j]) ? j+1 : j
+            λ = _schur_block_value(T, i, j-1)
+            μ = _schur_block_value(T, j, last)
+            abs(λ - μ) <= tol * max(opnorm(view(T, i:last, i:last), 1), 1) &&
+                @warn "ordschur!: blocks $(i:last) have coinciding eigenvalues, so the requested order holds only up to their spectral gap."
 
-    b = 0
-    for i in 1:n
-        if !iszero(sizes[i])
-            b += 1
-            blocks[b] = i
-            block_id[i:i+sizes[i]-1] .= b
+            _swap_adj_schur_blocks!(T, Z, i, j, last, work)
+
+            # Rotate the destination indices by the pre-swap block sizes.
+            s = last - j + 1
+            for k in j-1:-1:i
+                dest[k+s] = dest[k]
+            end
+            dest[i] = pos
+            s == 2 && (dest[i+1] = pos+1)
+            j = i
+        end
+
+        # The leading block is now final. Its computed eigenvalues may
+        # differ from the input values, especially after a split.
+        if pos < n && !iszero(T[pos+1,pos])
+            vals[pos] = _schur_block_value(T, pos, pos+1)
+            vals[pos+1] = conj(vals[pos])
+            pos += 2
+        else
+            vals[pos] = T[pos,pos]
+            pos += 1
         end
     end
-
-    # Desired block permutation induced by p
-    pb = Vector{Int}(undef, nb)
-    k = 0
-    lastb = 0
-    for idx in p
-        b = block_id[idx]
-        if b != lastb
-            k += 1
-            pb[k] = b
-            lastb = b
-        end
-    end
-    k == nb || throw(ArgumentError("ordschur!: invalid block permutation induced by p."))
-
-    # current[pos] = original block id currently sitting at block position pos
-    # pos_of[b] = current position of original block id b
-    current = collect(1:nb)
-    pos_of = collect(1:nb)
-
-    # Workspace
-    Δ = Matrix{eltype(T)}(I, 2, 2)
-    M_K0  = zeros(eltype(T), 4, 4)
-    M_K1  = zeros(eltype(T), 4, 4)
-    M_rhs = zeros(eltype(T), 4)
-    M_X   = zeros(eltype(T), 2, 2)
-    M_Q   = zeros(eltype(T), 4, 4)
-
-    # Realize desired block order by adjacent swaps
-    for pos in 1:nb
-        want = pb[pos]
-        curpos = pos_of[want]
-
-        while curpos > pos
-            i1 = blocks[curpos-1]
-            j1 = blocks[curpos]
-            s1, s2 = sizes[i1], sizes[j1]
-            i2, j2 = i1+s1-1, j1+s2-1
-            λ = i1 == i2 ? (T[i1,i1],) : T[i1,i1] .+ (im, -im) .* sqrt(abs(T[i1,i2]*T[i2,i1]))
-            μ = j1 == j2 ? (T[j1,j1],) : T[j1,j1] .+ (im, -im) .* sqrt(abs(T[j1,j2]*T[j2,j1]))
-            minimum(abs(a - b) for a in λ for b in μ) ≤
-                sqrt(eps(real(float(oneunit(eltype(T)))))) * max(opnorm(T[i1:j2,i1:j2], 1), 1) &&
-                @warn "ordschur!: blocks $(i1:j2) have coinciding eigenvalues, so the requested order holds only up to their spectral gap."
-
-            # Swap blocks: Calls LAPACK or pure Julia version based on eltype(S.T)
-            _swap_adj_schur_blocks!(T, Z, i1, i2, j1, j2, s1, s2, n, Δ, M_K0, M_K1, M_rhs, M_X, M_Q)
-
-            # Update bookkeeping after swapping adjacent blocks of sizes s1 and s2
-            sizes[i1:j2] .= 0
-            sizes[i1] = s2
-            sizes[i1+s2] = s1
-            blocks[curpos] = i1 + s2
-
-            b1 = current[curpos-1]
-            b2 = current[curpos]
-            current[curpos-1] = b2
-            current[curpos] = b1
-            pos_of[b1] = curpos
-            pos_of[b2] = curpos - 1
-
-            curpos -= 1
-        end
-    end
-
-    permute!(vals, p)
     return S
 end
 
-# Generic Julia routine
-@views @inbounds @inline function _swap_adj_schur_blocks!(T::StridedMatrix, Z::StridedMatrix,
-    i1, i2, j1, j2, s1, s2, n, Δ, M_K0, M_K1, M_rhs, M_X, M_Q)
-    m = s1 + s2
-    rind = i1:j2
-    K0  = M_K0[1:s1*s2, 1:s1*s2]
-    K1  = M_K1[1:s1*s2, 1:s1*s2]
-    rhs = M_rhs[1:s1*s2]
-    X   = M_X[1:s1, 1:s2]
-    Q   = M_Q[1:m, 1:m]
+# For two conjugate pairs the closest eigenvalues are on the same side
+# of the real axis. Take square roots separately to avoid overflow.
+@inline function _schur_block_value(T, i, j)
+    i == j && return T[i,i]
+    return complex(T[i,i], sqrt(abs(T[i,j])) * sqrt(abs(T[j,i])))
+end
 
-    # Solve A*X - X*B = -C, which with Δ = I is T11*X - X*T22 = -T12
-    kron!(K0, Δ[1:s2,1:s2], T[i1:i2,i1:i2])
-    K0 .-= kron!(K1, transpose(T[j1:j2,j1:j2]), Δ[1:s1,1:s1])
-    rhs .= .-vec(T[i1:i2,j1:j2])
-    ldiv!(lu!(K0), rhs)
-    X .= reshape(rhs, s1, s2)
+_schur_swap_workspace(::Type{<:BlasFloat}) = nothing
+_schur_swap_workspace(::Type{T}) where {T} =
+    (Matrix{T}(I, 2, 2), Matrix{T}(undef, 4, 4), Matrix{T}(undef, 4, 4),
+     Vector{T}(undef, 4), Matrix{T}(undef, 4, 2))
 
-    # Build orthogonal/unitary similarity
-    fill!(Q, zero(eltype(T)))
-    Q[1:s1, 1:s2] .= X
-    Q[s1+1:m, 1:s2] .= Δ[1:s2,1:s2]
-    Q[1:s1, s2+1:m] .= Δ[1:s1,1:s1]
-    F = qr!(Q)
+function _swap_adj_schur_blocks!(T::StridedMatrix{<:BlasFloat}, Z::StridedMatrix, i, j, last, ::Nothing)
+    LAPACK.trexc!(BlasInt(j), BlasInt(i), T, Z)
+end
 
-    lmul!(adjoint(F.Q), T[rind,i1:n])
-    rmul!(T[1:n,rind], F.Q)
-    rmul!(Z[:,rind], F.Q)
+function _schur_rotate!(T, Z, G)
+    lmul!(G, T)
+    rmul!(T, G')
+    rmul!(Z, G')
+end
 
-    # Restore Schur structure
-    for k in 1:m-2
-        T[rind[k+2:end], rind[k]] .= zero(eltype(T))
+# Restore standard real Schur form by equalizing the diagonal entries.
+function _standardize_schur_block!(T, Z, i)
+    j = i + 1
+    a, b, c, d = T[i,i], T[i,j], T[j,i], T[j,j]
+    if a != d
+        # tan(2θ) = -(a-d)/(b+c). Choose |θ| <= π/4.
+        δ, σ = a-d, b+c
+        scale = max(abs(δ), abs(σ))
+        δ, σ = δ/scale, σ/scale
+        t = -δ / (σ + copysign(hypot(σ, δ), σ))
+        cs = inv(hypot(one(t), t))
+        _schur_rotate!(T, Z, Givens(i, j, cs, t*cs))
+        T[i,i] = T[j,j] = a/2 + d/2
     end
-    T[i1+s2:j2, i1:i1+s2-1] .= zero(eltype(T))
-    if !(eltype(T) <: Real)
-        T[rind[2:end], rind[1:end-1]] .= zero(eltype(T))
+    b, c = T[i,j], T[j,i]
+    if !iszero(c) && (iszero(b) || signbit(b) == signbit(c))
+        # Roundoff has produced real roots. Align the first column
+        # with a real eigenvector and deflate the pair.
+        G, _ = givens(sqrt(abs(b)), sqrt(abs(c)), i, j)
+        _schur_rotate!(T, Z, G)
+        T[j,i] = zero(eltype(T))
     end
 end
 
-# LAPACK routine for BLAS types
-@views @inline function _swap_adj_schur_blocks!(T::StridedMatrix{<:LinearAlgebra.BlasFloat}, Z::StridedMatrix{<:LinearAlgebra.BlasFloat},
-    i1, _, j1, _, _, _, _, _, _, _, _, _, _)
-    LAPACK.trexc!(j1, i1, T, Z)
+@views function _swap_adj_schur_blocks!(T::StridedMatrix, Z::StridedMatrix, i, j, last, work)
+    if j == i+1 && last == j
+        # [T[i,j], T[j,j] - T[i,i]] is an eigenvector for T[j,j].
+        # This also handles equal eigenvalues without a singular solve.
+        a, d = T[i,i], T[j,j]
+        G, _ = givens(T[i,j], d-a, i, j)
+        _schur_rotate!(T, Z, G)
+        T[i,i] = d
+        T[j,j] = a
+        T[j,i] = zero(eltype(T))
+        return
+    end
+
+    Δ, M_K0, M_K1, M_rhs, M_Q = work
+    s1, s2 = j-i, last-j+1
+    m, r = s1+s2, s1*s2
+    K = M_K0[1:r,1:r]
+    rhs = M_rhs[1:r]
+    Q = M_Q[1:m,1:s2]
+    block = T[i:last,i:last]
+
+    # Solve A*X - X*B = -C. Bound small pivots in the column-pivoted
+    # QR factorization so coincident spectra do not cause a zero divide.
+    kron!(K, Δ[1:s2,1:s2], T[i:j-1,i:j-1])
+    K .-= kron!(M_K1[1:r,1:r], transpose(T[j:last,j:last]), Δ[1:s1,1:s1])
+    rhs .= .-vec(T[i:j-1,j:last])
+    ε = eps(one(eltype(T)))
+    smin = max(floatmin(eltype(T))/ε, ε * maximum(abs, block))
+    F = qr!(K, ColumnNorm())
+    for k in 1:r
+        abs(K[k,k]) < smin && (K[k,k] = copysign(smin, K[k,k]))
+    end
+    ldiv!(F, rhs)
+
+    # The first s2 columns of the orthogonal factor span [X; I].
+    Q[1:s1,1:s2] .= reshape(rhs, s1, s2)
+    Q[s1+1:m,1:s2] .= Δ[1:s2,1:s2]
+    U = qr!(Q).Q
+
+    # Check the local similarity before dropping the lower-left block.
+    trial = M_K1[1:m,1:m]
+    copyto!(trial, block)
+    lmul!(U', trial)
+    rmul!(trial, U)
+    maximum(abs, trial[s2+1:m,1:s2]) <= 32smin ||
+        error("ordschur!: adjacent Schur blocks are too ill-conditioned to swap.")
+    trial[s2+1:m,1:s2] .= zero(eltype(T))
+    copyto!(block, trial)
+    lmul!(U', T[i:last,last+1:end])
+    rmul!(T[1:i-1,i:last], U)
+    rmul!(Z[:,i:last], U)
+
+    s2 == 2 && _standardize_schur_block!(T, Z, i)
+    s1 == 2 && _standardize_schur_block!(T, Z, i+s2)
+    return
 end
 
 """

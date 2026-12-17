@@ -7,6 +7,10 @@ isdefined(Main, :pruned_old_LA) || @eval Main include("prune_old_LA.jl")
 using Test, LinearAlgebra, Random
 using LinearAlgebra: BlasComplex, BlasFloat, BlasReal, QRPivoted
 
+const TESTHELPERS = joinpath(@__DIR__, "testhelpers", "testhelpers.jl")
+isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
+using Main.LinearAlgebraTestHelpers: COMPREHENSIVE
+
 n = 10
 
 # Split n into 2 parts for tests needing two matrices
@@ -222,6 +226,20 @@ end
     @test fact1.Z * fact1.T * fact1.Z' ≈ B
 end
 
+# For a promoted real Schur form, compute the reference eigenvalues at
+# the precision of the promoted entries, avoiding Float64 rounding in √(-bc).
+function big_real_schur(S)
+    T = big.(S.T)
+    v = complex.(big.(diag(T)))
+    for i in 1:size(T,1)-1
+        if !iszero(T[i+1,i])
+            v[i] = complex(T[i,i], sqrt(-T[i+1,i]*T[i,i+1]))
+            v[i+1] = conj(v[i])
+        end
+    end
+    return Schur(T, big.(S.Z), v)
+end
+
 @testset "Arbitrary ordschur" begin
     N = 4
     # Real-valued matrix, real-valued eigenvalues
@@ -281,7 +299,7 @@ end
               sort(S.values[p[r]],by=imag) for r in bs1)
     @test S1.Z*S1.T*S1.Z' ≈ X
     # Bigfloat addendum
-    SB = Schur(big.(S.T),big.(S.Z),big.(S.values))
+    SB = big_real_schur(S)
     S2 = ordschur!(copy(SB),p)
     @test S2.values ≈ SB.values[p]
     I2 = findall(i -> i == 1 || iszero(S2.T[i,i-1]), 1:N)
@@ -310,7 +328,7 @@ end
     r = findall(r -> length(r) == 1, bs)
     p = [bs[c[1]]...; (j for i in r for j in bs[i])...; bs[c[2]]...]
     S = ordschur!(S,p)
-    SB = Schur(big.(S.T),big.(S.Z),big.(S.values))
+    SB = big_real_schur(S)
     p = [1,2,5,6,3,4]
     S2 = ordschur!(copy(SB),p)
     @test S2.values ≈ SB.values[p]
@@ -328,6 +346,90 @@ end
     # Coinciding eigenvalues can only be warned about, not separated
     S = schur([1.0 0 0; 0 1 0; 0 0 2])
     @test_logs (:warn, r"coinciding eigenvalues") ordschur!(copy(S), [2, 1, 3])
+end
+
+@static if COMPREHENSIVE
+@testset "ordschur Boolean views" begin
+    S = schur(Matrix(Diagonal([1., 2, 3, 4])))
+    for mask in ([true, false, true, false], BitVector([true, false, true, false]))
+        select = view(mask, :)
+        @test ordschur!(copy(S), select).values == ordschur!(copy(S), mask).values
+        @test ordschur(S, select).values == [1, 3, 2, 4]
+        @test S.values == 1:4
+        @test_throws DimensionMismatch ordschur!(copy(S), view(mask, 1:3))
+    end
+end
+
+@testset "ordschur permutation validation" begin
+    S = schur(Matrix(Diagonal([1., 2, 3])))
+    for p in ([3,2,2], [3,1,0], [3,1,4], [1,2])
+        @test_throws ArgumentError ordschur!(S, p)
+        @test diag(S.T) == S.values == 1:3
+    end
+    @test ordschur!(S, view(Int32[3,1,2], :)) === S
+    @test S.values == [3,1,2]
+end
+
+@testset "ordschur generic swaps" begin
+    for F in (BigFloat, Complex{BigFloat}), b in (0, 0.5)
+        T = F[1 b 0; 0 1 0.3; 0 0 2]
+        S = Schur(copy(T), Matrix{F}(I, 3, 3), complex.(diag(T)))
+        @test_logs (:warn, r"coinciding eigenvalues") ordschur!(S, [2, 1, 3])
+        @test S.values == diag(S.T) == [1, 1, 2]
+        @test S.Z*S.T*S.Z' ≈ T
+    end
+
+    # Move a pair to the right, then back to the left.
+    T = BigFloat[1 2 0.5; -0.5 1 0.3; 0 0 3]
+    S = Schur(copy(T), Matrix{BigFloat}(I, 3, 3), Complex{BigFloat}[1+im, 1-im, 3])
+    for (p, i) in (([3,1,2], 2), ([2,3,1], 1))
+        expected = S.values[p]
+        ordschur!(S, p)
+        @test S.T[i,i] == S.T[i+1,i+1]
+        @test S.T[i,i+1] * S.T[i+1,i] < 0
+        @test S.values ≈ expected
+        @test S.Z' * S.Z ≈ I
+        @test S.Z*S.T*S.Z' ≈ T
+    end
+
+    # Coincident 2x2 blocks give a singular Sylvester equation.
+    T = BigFloat[1 2 1 2; -0.5 1 3 4; 0 0 1 1; 0 0 -1 1]
+    v = Complex{BigFloat}[1+im, 1-im, 1+im, 1-im]
+    S = Schur(copy(T), Matrix{BigFloat}(I, 4, 4), copy(v))
+    @test_logs (:warn, r"coinciding eigenvalues") ordschur!(S, [3,4,1,2])
+    @test S.values ≈ v
+    @test S.Z*S.T*S.Z' ≈ T
+    @test S.Z' * S.Z ≈ I
+    for i in (1, 3)
+        @test S.T[i,i] == S.T[i+1,i+1]
+        @test S.T[i,i+1] * S.T[i+1,i] < 0
+    end
+end
+
+@testset "ordschur nearly real pair" begin
+    # TREXC may split the pair while moving λ to the front. Both
+    # entries must then move past μ, even on backends that split it.
+    a, λ, μ = -0.9443890241279835, -0.9440968591764483, 5.0
+    T = [μ  0.3     0.2    0.1
+         0  a       1e-12  1.2469122418416605
+         0 -1e-18   a     -0.42927539788825736
+         0  0       0      λ]
+    v = ComplexF64[μ, complex(a, 1e-15), complex(a, -1e-15), λ]
+    S = Schur(copy(T), Matrix{Float64}(I, 4, 4), copy(v))
+    p = [4,2,3,1]
+    ordschur!(S, p)
+    @test diag(S.T) ≈ real.(v[p])
+    @test S.values ≈ v[p]
+    @test S.Z*S.T*S.Z' ≈ T
+    @test S.Z' * S.Z ≈ I
+    @test T*S.Z[:,1:3] ≈ S.Z[:,1:3]*S.T[1:3,1:3]
+    if iszero(S.T[3,2])
+        @test S.values == diag(S.T)
+    else
+        @test imag(S.values[2]) ≈ sqrt(-S.T[2,3]*S.T[3,2])
+        @test S.values[3] == conj(S.values[2])
+    end
+end
 end
 
 @testset "Infs and NaNs" begin
