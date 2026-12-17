@@ -185,4 +185,12 @@ end
     end
 end
 
+@testset "pinv of Diagonal with tolerances (issue #972)" begin
+    D = Diagonal([8, 2, 1, 0])
+    @test (pinv(D; atol=1)::Diagonal) == Diagonal([0.125, 0.5, 0, 0])
+    @test (pinv(D; rtol=0.25)::Diagonal) == Diagonal([0.125, 0, 0, 0])
+    @test (pinv(D; atol=2, rtol=0.125)::Diagonal) == Diagonal([0.125, 0, 0, 0])
+    @test pinv(Diagonal(Float64[]); atol=1) isa Diagonal{Float64}
+end
+
 end # module TestPinv

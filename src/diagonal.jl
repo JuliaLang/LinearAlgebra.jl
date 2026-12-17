@@ -1036,7 +1036,19 @@ end
 inv(A::Symmetric{<:Number,<:Diagonal}) = Symmetric(inv(A.data), sym_uplo(A.uplo))
 inv(A::Hermitian{<:Number,<:Diagonal}) = Hermitian(inv(real(A.data)), sym_uplo(A.uplo))
 
-function pinv(D::Diagonal{T}) where T
+# With explicit tolerances, match the cutoff and element type of the dense method.
+function _pinv_diagonal(D::Diagonal{T}; atol::Number=zero(real(T)),
+                        rtol::Real=eps(real(float(one(T)))) * size(D, 1) * iszero(atol)) where T
+    Tout = typeof(inv(oneunit(T)) / sqrt(one(T) + one(T)))
+    B = similar(D, Tout)
+    isempty(D.diag) && return B
+    tol = max(rtol * maximum(abs, D.diag), atol)
+    B.diag .= (x -> abs(x) > tol ? pinv(x) : zero(Tout)).(D.diag)
+    return B
+end
+
+function pinv(D::Diagonal{T}; kwargs...) where T
+    isempty(kwargs) || return _pinv_diagonal(D; kwargs...)
     Di = similar(D.diag, typeof(inv(oneunit(T))))
     for i = 1:length(D.diag)
         if !iszero(D.diag[i])
