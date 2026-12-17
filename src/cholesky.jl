@@ -587,9 +587,12 @@ For negative values, the tolerance is equal to `eps()*size(A,1)*maximum(diag(A))
 If you have a matrix `A` that is slightly non-Hermitian due to roundoff errors in its construction,
 wrap it in `Hermitian(A)` before passing it to `cholesky` in order to treat it as perfectly Hermitian.
 
-When `check = true`, an error is thrown if the decomposition fails.
-When `check = false`, responsibility for checking the decomposition's
-validity (via [`issuccess`](@ref)) lies with the user.
+With `check = true` (the default), a computed rank below `size(A, 1)`
+raises a [`RankDeficientException`](@ref). If `A` is known to be positive
+semidefinite and may be rank deficient, use `check = false` and take the
+first `rank(F)` rows of `F.U` or columns of `F.L`. In this case,
+[`issuccess`](@ref) returns `false` for a rank-deficient factorization even
+when these factors reconstruct `A` up to permutation.
 
 # Examples
 ```jldoctest
@@ -611,6 +614,9 @@ permutation:
  2
  3
  1
+
+julia> rank(C), issuccess(C)
+(1, false)
 
 julia> C.U[1:C.rank, :]' * C.U[1:C.rank, :] ≈ A[C.p, C.p]
 true
