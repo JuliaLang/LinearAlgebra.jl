@@ -273,7 +273,7 @@ function generic_lufact!(A::AbstractMatrix{T}, pivot::Union{RowMaximum,NoPivot,R
     return LU{T,typeof(A),typeof(ipiv)}(A, ipiv, convert(BlasInt, info))
 end
 
-function lutype(T::Type)
+function lutype(::Type{T}) where {T}
     # In generic_lufact!, the elements of the lower part of the matrix are
     # obtained using the division of two matrix elements. Hence their type can
     # be different (e.g. the division of two types with the same unit is a type
