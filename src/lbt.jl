@@ -211,7 +211,10 @@ function lbt_forward_ccall(path::AbstractString; clear::Bool = false, verbose::B
 end
 
 function lbt_forward(path::AbstractString; clear::Bool = false, verbose::Bool = false, suffix_hint::Union{String,Nothing} = nothing)
-    return lbt_forward_ccall(path; clear, verbose, suffix_hint)
+    ret = lbt_forward_ccall(path; clear, verbose, suffix_hint)
+    # another library may back the level-3 calls now
+    @atomic :monotonic BLAS._cancel_flag_setter = _CANCEL_UNKNOWN
+    return ret
 end
 
 function lbt_set_default_func(addr)
