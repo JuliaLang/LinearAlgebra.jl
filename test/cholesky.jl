@@ -842,4 +842,14 @@ end
     end
 end
 
+@testset "cholesky! of BLAS matrices does not allocate" begin
+    cholinfo!(A) = cholesky!(A; check=false).info
+    allocs(A) = @allocated cholinfo!(A)
+    for T in (Float64, ComplexF64), uplo in (:U, :L)
+        M = T[4 1 0; 1 5 2; 0 2 9]
+        allocs(Hermitian(copy(M), uplo)) # compile
+        @test allocs(Hermitian(copy(M), uplo)) == 0
+    end
+end
+
 end # module TestCholesky
