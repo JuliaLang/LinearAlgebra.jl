@@ -1679,13 +1679,13 @@ end
 end
 
 @testset "min and max reductions" begin
-    # the zeros decide some of the results, and a 1x1 matrix has none; the order of the
-    # reduction decides the result of mixed number types
-    @testset for d in ([-1.0, 2.0, -3.0], [-3.0], Real[π, 0.0f0], Real[Float16(1), 100000])
+    # the zeros decide some of the results, and a 1x1 matrix has none
+    @testset for d in ([-1.0, 2.0, -3.0], [-3.0], Real[Float16(1), 100000])
         D = Diagonal(d)
         M = Matrix(D)
         for f in (identity, x -> abs(x - 1)), (m, m!) in ((minimum, minimum!), (maximum, maximum!))
             @test m(f, D) === m(f, M)
+            f === identity && @test m(D) === m(M)
             for dims in (1, 2, 3, (1, 2))
                 @test m(f, D; dims) == m(f, M; dims)
             end

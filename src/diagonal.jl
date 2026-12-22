@@ -165,31 +165,15 @@ end
     r
 end
 
-function Base.minimum(D::Diagonal{T}) where T <: Number
-    mindiag = minimum(D.diag)
-    size(D, 1) > 1 && return (min(zero(T), mindiag))
-    return mindiag
-end
-
-function Base.maximum(D::Diagonal{T}) where T <: Number
-    maxdiag = Base.maximum(D.diag)
-    size(D, 1) > 1 && return (max(zero(T), maxdiag))
-    return maxdiag
-end
-
-# reduce the entries in the same order as for a dense matrix, except that each run of
-# off-diagonal zeros is reduced only once, since `min` and `max` are idempotent
+# `min` and `max` are idempotent, so each run of off-diagonal zeros is reduced only once
 const MinOrMax = Union{typeof(min), typeof(max)}
 
 function Base._mapreduce(f::F, op::MinOrMax, ::IndexCartesian, D::Diagonal{T}) where {F, T<:Number}
-    size(D, 1) <= 1 && return mapreduce(f, op, D.diag)
-    r = f(first(D.diag))
-    for d in Iterators.drop(D.diag, 1)
-        r = op(op(r, f(zero(T))), f(d))
-    end
-    return r
+    r = mapreduce(f, op, D.diag)
+    return size(D, 1) > 1 ? op(r, f(zero(T))) : r
 end
 
+# reduce the entries of each slice in the same order as for a dense matrix
 function Base._mapreducedim!(f::F, op::MinOrMax, R::AbstractArray, D::Diagonal{T}) where {F, T<:Number}
     n = size(D, 1)
     if n > 1 && length(R) == n^2 # nothing is reduced
