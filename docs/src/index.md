@@ -334,7 +334,7 @@ Furthermore, objects of specific `AbstractQ` subtypes as those created via [`qr`
 [`hessenberg`](@ref) and [`lq`](@ref) can behave like a square or a rectangular matrix
 depending on context:
 
-```julia
+```julia-repl
 julia> using LinearAlgebra
 
 julia> Q = qr(rand(3,2)).Q
