@@ -195,8 +195,11 @@ end
 # in the factorized triangle reaches the diagonal of the factor, at the first NaN pivot.
 function _nanpivot(C, info)
     iszero(info) || return info
-    k = findfirst(isnan, diagview(C))
-    return k === nothing ? info : convert(BlasInt, k)
+    # a loop, because `findfirst` on the `diagview` of a `Matrix` allocates
+    for k in axes(C, 1)
+        isnan(C[k,k]) && return convert(BlasInt, k)
+    end
+    return info
 end
 
 ## Non BLAS/LAPACK element types (generic)
