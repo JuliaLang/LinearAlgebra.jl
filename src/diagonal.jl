@@ -170,7 +170,7 @@ const MinOrMax = Union{typeof(min), typeof(max)}
 
 function Base._mapreduce(f::F, op::MinOrMax, ::IndexCartesian, D::Diagonal{T}) where {F, T<:Number}
     r = mapreduce(f, op, D.diag)
-    return size(D, 1) > 1 ? op(r, f(zero(T))) : r
+    return size(D, 1) > 1 ? op(f(zero(T)), r) : r
 end
 
 # reduce the entries of each slice in the same order as for a dense matrix

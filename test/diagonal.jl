@@ -1694,7 +1694,7 @@ end
             end
         end
     end
-    @test_throws DimensionMismatch maximum!(abs, ones(2), Diagonal([1.0, 2.0, 3.0]))
+    @test_throws DimensionMismatch maximum!(abs, ones(2), Diagonal([1.0, 2.0, 3.0]); init=false)
 end
 
 @testset "Diagonal and tridiagonal division size checks" begin
