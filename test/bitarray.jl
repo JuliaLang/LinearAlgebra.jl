@@ -41,21 +41,27 @@ macro check_bit_operation(ex)
 end
 
 
+for (m, n) in ((1, 1), (7, 9), (17, 20), (65, 8))
+    B = bitrand(m, n)
+    B[1, 1] = false
+    C = trues(n, m)
+    @test transpose!(C, B) === C
+    @test C == transpose(Matrix(B))
+    @test Test._check_bitarray_consistency(C)
+end
+
 b1 = bitrand(v1)
 b2 = bitrand(v1)
 @check_bit_operation dot(b1, b2) Int
 
 b1 = bitrand(n1, n2)
-@test_throws ArgumentError tril(b1, -n1 - 2)
-@test_throws ArgumentError tril(b1, n2)
-@test_throws ArgumentError triu(b1, -n1)
-@test_throws ArgumentError triu(b1, n2 + 2)
-for k in (-n1 - 1):(n2 - 1)
+for k in (-n1 - 2):(n2 + 2)
     @check_bit_operation tril(b1, k) BitMatrix
-end
-for k in (-n1 + 1):(n2 + 1)
     @check_bit_operation triu(b1, k) BitMatrix
 end
+@test triu(b1, typemin(Int)) == tril(b1, typemax(Int)) == b1
+@test !any(triu(b1, typemax(Int)))
+@test !any(tril(b1, typemin(Int)))
 
 for sz = [(n1,n1), (n1,n2), (n2,n1)], (f,isf) = [(tril,istril), (triu,istriu)]
     _b1 = bitrand(sz...)
@@ -76,6 +82,15 @@ b2 = bitrand(n2)
 b1 = bitrand(s1, s2)
 b2 = bitrand(s3, s4)
 @check_bit_operation kron(b1, b2) BitMatrix
+
+@testset "issue #1878" begin
+    for a in (BitVector([false, true]), BitMatrix([true false; false true]))
+        expected = kron(Array(a), Array(a))
+        R = trues(size(expected))
+        kron!(R, a, a)
+        @test R == expected
+    end
+end
 
 b1 = bitrand(v1)
 @check_bit_operation diff(b1) Vector{Int}

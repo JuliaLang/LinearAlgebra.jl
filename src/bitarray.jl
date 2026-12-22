@@ -44,11 +44,10 @@ end
 
 function triu(B::BitMatrix, k::Integer=0)
     m,n = size(B)
-    if !(-m + 1 <= k <= n + 1)
-        throw(ArgumentError(string("the requested diagonal, $k, must be at least",
-            "$(-m + 1) and at most $(n + 1) in an $m-by-$n matrix")))
-    end
-    A = falses(m,n)
+    k <= 1 - m && return copy(B)
+    k >= n && return falses(m, n)
+    k = Int(k)
+    A = falses(m, n)
     Ac = A.chunks
     Bc = B.chunks
     for i = max(k+1,1):n
@@ -60,10 +59,9 @@ end
 
 function tril(B::BitMatrix, k::Integer=0)
     m,n = size(B)
-    if !(-m - 1 <= k <= n - 1)
-        throw(ArgumentError(string("the requested diagonal, $k, must be at least ",
-            "$(-m - 1) and at most $(n - 1) in an $m-by-$n matrix")))
-    end
+    k >= n - 1 && return copy(B)
+    k <= -m && return falses(m, n)
+    k = Int(k)
     A = falses(m, n)
     Ac = A.chunks
     Bc = B.chunks
@@ -99,7 +97,12 @@ qr(A::BitMatrix) = qr(float(A))
     Rc = R.chunks
     bc = b.chunks
     for j = 1:m
-        a[j] && Base.copy_chunks!(Rc, (j-1)*n+1, bc, 1, n)
+        offset = (j-1)*n + 1
+        if a[j]
+            Base.copy_chunks!(Rc, offset, bc, 1, n)
+        else
+            Base.fill_chunks!(Rc, false, offset, n)
+        end
     end
     return R
 end
@@ -107,7 +110,7 @@ end
 function kron(a::BitVector, b::BitVector)
     m = length(a)
     n = length(b)
-    R = falses(checked_mul(n, m))
+    R = BitVector(undef, checked_mul(n, m))
     return @inbounds kron!(R, a, b)
 end
 
@@ -119,9 +122,11 @@ function kron!(R::BitMatrix, a::BitMatrix, b::BitMatrix)
     for i = 1:mA
         ri = (1:mB) .+ ((i-1)*mB)
         for j = 1:nA
+            rj = (1:nB) .+ ((j-1)*nB)
             if a[i,j]
-                rj = (1:nB) .+ ((j-1)*nB)
                 R[ri,rj] = b
+            else
+                fill!(view(R, ri, rj), false)
             end
         end
     end
@@ -131,7 +136,7 @@ end
 function kron(a::BitMatrix, b::BitMatrix)
     dims = _kronsize(a, b)
     checked_mul(dims...) # The total bit count must also fit in Int.
-    R = falses(dims)
+    R = BitMatrix(undef, dims)
     return @inbounds kron!(R, a, b)
 end
 
@@ -236,10 +241,11 @@ end
 
 adjoint(B::Union{BitVector,BitMatrix}) = Adjoint(B)
 transpose(B::Union{BitVector,BitMatrix}) = Transpose(B)
-Base.copy(B::Adjoint{Bool,BitMatrix}) = transpose!(falses(size(B)), B.parent)
-Base.copy(B::Transpose{Bool,BitMatrix}) = transpose!(falses(size(B)), B.parent)
+Base.copy(B::Adjoint{Bool,BitMatrix}) = transpose!(BitMatrix(undef, size(B)), B.parent)
+Base.copy(B::Transpose{Bool,BitMatrix}) = transpose!(BitMatrix(undef, size(B)), B.parent)
 function transpose!(C::BitMatrix, B::BitMatrix)
     @boundscheck size(C) == reverse(size(B)) || throw(DimensionMismatch())
+    fill!(C, false) # put_8x8_chunk combines bits with |=
     l1, l2 = size(B)
 
     cgap1, cinc1 = Base._div64(l1), Base._mod64(l1)
