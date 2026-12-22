@@ -177,6 +177,36 @@ function Base.maximum(D::Diagonal{T}) where T <: Number
     return maxdiag
 end
 
+# reduce the entries in the same order as for a dense matrix, except that each run of
+# off-diagonal zeros is reduced only once, since `min` and `max` are idempotent
+const MinOrMax = Union{typeof(min), typeof(max)}
+
+function Base._mapreduce(f::F, op::MinOrMax, ::IndexCartesian, D::Diagonal{T}) where {F, T<:Number}
+    size(D, 1) <= 1 && return mapreduce(f, op, D.diag)
+    r = f(first(D.diag))
+    for d in Iterators.drop(D.diag, 1)
+        r = op(op(r, f(zero(T))), f(d))
+    end
+    return r
+end
+
+function Base._mapreducedim!(f::F, op::MinOrMax, R::AbstractArray, D::Diagonal{T}) where {F, T<:Number}
+    n = size(D, 1)
+    if n > 1 && length(R) == n^2 # nothing is reduced
+        return @invoke Base._mapreducedim!(f, op, R, D::AbstractMatrix)
+    end
+    Base.check_reducedims(R, D)
+    for (k, d) in enumerate(D.diag)
+        i = length(R) == 1 ? firstindex(R) : eachindex(IndexLinear(), R)[k]
+        r = R[i]
+        k > 1 && (r = op(r, f(zero(T))))
+        r = op(r, f(d))
+        k < n && (r = op(r, f(zero(T))))
+        R[i] = r
+    end
+    return R
+end
+
 @inline function getindex(D::Diagonal, i::Signed, j::Signed)
     @boundscheck checkbounds(D, i, j)
     if i == j
