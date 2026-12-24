@@ -548,7 +548,7 @@ end
             end
         end
         @testset "to SymTridiagonal" begin
-            S = SymTridiagonal(similar(d), similar(du, BigInt))
+            S = SymTridiagonal(similar(d, BigInt), similar(du, BigInt))
             copyto!(S, D)
             @test S == D
 
