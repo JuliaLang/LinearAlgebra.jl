@@ -345,7 +345,7 @@ end
 QRCompactWYQ(factors::AbstractMatrix{S}, T::AbstractMatrix{S}) where {S} =
     QRCompactWYQ{S,typeof(factors),typeof(T)}(factors, T)
 QRCompactWYQ{S}(factors::AbstractMatrix, T::AbstractMatrix) where {S} =
-    QRCompactWYQ(convert(AbstractMatrix{S}, factors), convert(AbstractMatrix{S}, T))
+    QRCompactWYQ(convert(AbstractMatrix{S}, factors), _convert_triuppers_qr(S, T))
 QRCompactWYQ{S}(Q::QRCompactWYQ) where {S} = QRCompactWYQ{S}(Q.factors, Q.T)
 # backwards-compatible constructors (remove with Julia 2.0)
 @deprecate(QRCompactWYQ{S,M}(factors::AbstractMatrix{S}, T::AbstractMatrix{S}) where {S,M},
@@ -567,7 +567,9 @@ HessenbergQ(F::Hessenberg{<:Any,<:UpperHessenberg,S,W}) where {S,W} = Hessenberg
 HessenbergQ(F::Hessenberg{<:Any,<:SymTridiagonal,S,W}) where {S,W} = HessenbergQ{eltype(F.factors),S,W,true}(F.uplo, F.factors, F.τ)
 
 function HessenbergQ{T}(Q::HessenbergQ{<:Any,<:Any,<:Any,sym}) where {T,sym}
-    factors, τ = convert(AbstractMatrix{T}, Q.factors), convert(AbstractVector{T}, Q.τ)
+    # a symmetric factorization only uses one triangle, which holds the reflectors
+    factors = sym ? _convert_triangle(AbstractMatrix{T}, Q.factors, Q.uplo) : convert(AbstractMatrix{T}, Q.factors)
+    τ = convert(AbstractVector{T}, Q.τ)
     HessenbergQ{T,typeof(factors),typeof(τ),sym}(Q.uplo, factors, τ)
 end
 convert(::Type{AbstractQ{T}}, Q::HessenbergQ) where {T} = HessenbergQ{T}(Q)

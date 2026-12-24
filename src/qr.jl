@@ -122,7 +122,7 @@ end
 QRCompactWY(factors::AbstractMatrix{S}, T::AbstractMatrix{S}) where {S} =
     QRCompactWY{S,typeof(factors),typeof(T)}(factors, T)
 QRCompactWY{S}(factors::AbstractMatrix, T::AbstractMatrix) where {S} =
-    QRCompactWY(convert(AbstractMatrix{S}, factors), convert(AbstractMatrix{S}, T))
+    QRCompactWY(convert(AbstractMatrix{S}, factors), _convert_triuppers_qr(S, T))
 # backwards-compatible constructors (remove with Julia 2.0)
 @deprecate(QRCompactWY{S,M}(factors::AbstractMatrix{S}, T::AbstractMatrix{S}) where {S,M},
            QRCompactWY{S,M,typeof(T)}(factors, T), false)
@@ -152,6 +152,17 @@ function _triuppers_qr(T)
         n = min(blocksize, cols - i * blocksize)
         return UpperTriangular(view(T, 1:n, (1:n) .+ i * blocksize))
     end
+end
+
+# `convert(AbstractMatrix{S}, T)`, but only for the entries in `_triuppers_qr(T)`, which are the
+# ones that are used. As in `_convert_triangle`, the other ones may be uninitialized.
+_convert_triuppers_qr(::Type{S}, T::AbstractMatrix{S}) where {S} = T
+function _convert_triuppers_qr(::Type{S}, T::AbstractMatrix) where {S}
+    B = similar(T, S)
+    for j in axes(T, 2), i in 1:mod1(j, size(T, 1))
+        B[i, j] = T[i, j]
+    end
+    return B
 end
 
 function Base.hash(F::QRCompactWY, h::UInt)
@@ -449,7 +460,7 @@ end
 QR{T}(A::QR) where {T} = QR(convert(AbstractMatrix{T}, A.factors), convert(Vector{T}, A.τ))
 Factorization{T}(A::QR{T}) where {T} = A
 Factorization{T}(A::QR) where {T} = QR{T}(A)
-QRCompactWY{T}(A::QRCompactWY) where {T} = QRCompactWY(convert(AbstractMatrix{T}, A.factors), convert(AbstractMatrix{T}, A.T))
+QRCompactWY{T}(A::QRCompactWY) where {T} = QRCompactWY{T}(A.factors, A.T)
 Factorization{T}(A::QRCompactWY{T}) where {T} = A
 Factorization{T}(A::QRCompactWY) where {T} = QRCompactWY{T}(A)
 AbstractMatrix(F::Union{QR,QRCompactWY}) = F.Q * F.R

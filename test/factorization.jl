@@ -131,6 +131,34 @@ Base.elsize(::Type{WrappedDenseArray{T,N}}) where {T,N} = Base.elsize(Array{T,N}
     end
 end
 
+@testset "conversion of a factorization ignores the unused part of its arrays" begin
+    # `Rational(NaN)` throws
+    T = Rational{BigInt}
+    M = [4.0 2 1; 2 5 3; 1 3 6]
+    for uplo in ('U', 'L')
+        tri, unittri = uplo == 'U' ? (UpperTriangular, UnitUpperTriangular) : (LowerTriangular, UnitLowerTriangular)
+        N = [i == j || (i < j) == (uplo == 'U') ? M[i, j] : NaN for i in 1:3, j in 1:3]
+        X, V, D = T.(tri(M)), T.(unittri(M)), Diagonal(T.(diag(M)))
+        A = uplo == 'U' ? X'X : X*X'
+        C = Cholesky(N, uplo, 0)
+        CP = CholeskyPivoted(N, uplo, [1, 2, 3], 3, 0.0, 0)
+        @test Matrix(Factorization{T}(C)) == Matrix(Factorization{T}(CP)) == A
+        @test Matrix(convert(Cholesky{T,Matrix{T}}, C)) == A
+        @test Matrix(convert(CholeskyPivoted{T,Matrix{T}}, CP)) == A
+        @test Matrix(convert(CholeskyPivoted{T,Matrix{T},Vector{Int}}, CP)) == A
+        BK = BunchKaufman(N, [1, 2, 3], uplo, true, false, LinearAlgebra.BlasInt(0))
+        @test Matrix(Factorization{T}(BK)) == V*D*V'
+        Q = hessenberg!(Hermitian(N, Symbol(uplo))).Q
+        @test Matrix(convert(LinearAlgebra.AbstractQ{T}, Q)) ≈ Matrix(Q)
+    end
+    # `F.T` consists of 2×2 upper triangular blocks and a last one of size 1×1
+    B = [i == j ? 9.0 : sin(i + 2j) for i in 1:6, j in 1:5]
+    F = qr(B, NoPivot(); blocksize=2)
+    G = LinearAlgebra.QRCompactWY(F.factors, [i <= mod1(j, 2) ? F.T[i, j] : NaN for i in 1:2, j in 1:5])
+    @test Matrix(Factorization{T}(G)) ≈ B
+    @test Matrix(convert(LinearAlgebra.AbstractQ{T}, G.Q)) ≈ Matrix(F.Q)
+end
+
 @testset "deprecated conversion of factorizations to arrays" begin
     A = [4.0 1.0; 1.0 3.0]
     for F in (lu(A), cholesky(A), qr(A), svd(A), eigen(A), schur(A), hessenberg(A), lq(A))

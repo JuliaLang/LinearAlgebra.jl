@@ -111,6 +111,15 @@ Factorization{T}(A::AdjointFactorization) where {T} =
     adjoint(Factorization{T}(parent(A)))
 Factorization{T}(A::TransposeFactorization) where {T} =
     transpose(Factorization{T}(parent(A)))
+
+# `convert(S, A)` for a matrix `A` of which only the triangle `uplo` is used. In a `Matrix`, the
+# other triangle may be uninitialized, and converting arbitrary values can throw.
+const _MatrixType{T} = Union{Type{AbstractMatrix{T}},Type{Matrix{T}}}
+_convert_triangle(::Type{S}, A::AbstractMatrix, uplo::AbstractChar) where {S<:AbstractMatrix} = convert(S, A)
+_convert_triangle(::_MatrixType{T}, A::Matrix{T}, uplo::AbstractChar) where {T} = A
+_convert_triangle(::_MatrixType{T}, A::Matrix, uplo::AbstractChar) where {T} =
+    copytrito!(Matrix{T}(undef, size(A)), A, uplo)
+
 inv(F::Factorization{T}) where {T} = (n = checksquare(F); ldiv!(F, Matrix{T}(I, n, n)))
 
 Base.hash(F::Factorization, h::UInt) = mapreduce(f -> hash(getfield(F, f)), hash, 1:nfields(F); init=h)
