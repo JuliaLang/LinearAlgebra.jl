@@ -234,7 +234,7 @@ _bktype(::Type{<:Complex{<:Integer}}) = Complex{Rational{BigInt}}
 _bktype(::Type{T}) where {T} = typeof(oneunit(T) / oneunit(T))
 
 BunchKaufman{T}(B::BunchKaufman) where {T} =
-    BunchKaufman(convert(Matrix{T}, B.LD), B.ipiv, B.uplo, B.symmetric, B.rook, B.info)
+    BunchKaufman(_convert_triangle(Matrix{T}, B.LD, B.uplo), B.ipiv, B.uplo, B.symmetric, B.rook, B.info)
 Factorization{T}(B::BunchKaufman) where {T} = BunchKaufman{T}(B)
 
 function AbstractMatrix(B::BunchKaufman)
