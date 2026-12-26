@@ -600,6 +600,12 @@ end
 end
 
 @testset "Matrix exponential" begin
+    @testset "issue #1939" begin
+        A = [0 1e-40 1; 1 0 0; 0 0 0]
+        # A^3 = 1e-40 A, so higher terms are negligible.
+        @test exp(A) ≈ I + A + A^2 / 2
+    end
+
     @testset "Tests for $elty" for elty in (Float32, Float64, ComplexF32, ComplexF64)
         A1  = convert(Matrix{elty}, [4 2 0; 1 4 1; 1 1 4])
         eA1 = convert(Matrix{elty}, [147.866622446369 127.781085523181  127.781085523182;
