@@ -802,8 +802,18 @@ function exp!(A::StridedMatrix{T}) where T<:BlasFloat
     elseif ishermitian(A)
         return copytri!(parent(exp(Hermitian(A))), 'U', true)
     end
-    ilo, ihi, scale = LAPACK.gebal!('B', A)    # modifies A
-    nA   = opnorm(A, 1)
+    # Keep the original in the workspace for A² in case balancing causes overscaling.
+    A2 = copy(A)
+    ilo, ihi, scale = LAPACK.gebal!('B', A)
+    nA = opnorm(A, 1)
+    θ13 = 5.4
+    # Isolating eigenvalues can inflate entries outside the active block.
+    # If this costs at least one extra squaring, balance the full matrix instead.
+    if (ilo > 1 || ihi < n) && nA > θ13 && nA >= 2 * opnorm(A2, 1)
+        copyto!(A, A2)
+        ilo, ihi, scale = LAPACK._gebal!('S', A, scale)
+        nA = opnorm(A, 1)
+    end
     ## For sufficiently small nA, use lower order Padé-Approximations
     if (nA <= 2.1)
         if nA > 0.95
@@ -819,7 +829,7 @@ function exp!(A::StridedMatrix{T}) where T<:BlasFloat
         else
             C = T[120.,60.,12.,1.]
         end
-        A2 = A * A
+        mul!(A2, A, A)
         # Compute U and V: Even/odd terms in Padé numerator & denom
         # Expansion of k=1 in for loop
         P = A2
@@ -850,7 +860,7 @@ function exp!(A::StridedMatrix{T}) where T<:BlasFloat
         end
         X = LAPACK.gesv!(VminU, VplusU)[1]
     else
-        s  = log2(nA/5.4)               # power of 2 later reversed by squaring
+        s  = log2(nA/θ13)               # power of 2 later reversed by squaring
         if s > 0
             si = ceil(Int,s)
             twopowsi = convert(T,2^si)
@@ -863,7 +873,7 @@ function exp!(A::StridedMatrix{T}) where T<:BlasFloat
                     670442572800.,      33522128640.,      1323241920.,
                         40840800.,           960960.,           16380.,
                              182.,                1.]
-        A2 = A * A
+        mul!(A2, A, A)
         A4 = A2 * A2
         A6 = A2 * A4
         tmp1, tmp2 = similar(A6), similar(A6)

@@ -256,7 +256,9 @@ for (gebal, gebak, elty, relty) in
         #      INTEGER            IHI, ILP, INFO, LDA, N
         #     .. Array Arguments ..
         #      DOUBLE PRECISION   A( LDA, * ), SCALE( * )
-        function gebal!(job::AbstractChar, A::AbstractMatrix{$elty})
+        gebal!(job::AbstractChar, A::AbstractMatrix{$elty}) = _gebal!(job, A, nothing)
+
+        function _gebal!(job::AbstractChar, A::AbstractMatrix{$elty}, scale::Union{Nothing,AbstractVector{$relty}})
             require_one_based_indexing(A)
             chkstride1(A)
             @chkvalidparam 1 job ('N', 'P', 'S', 'B')
@@ -264,7 +266,13 @@ for (gebal, gebak, elty, relty) in
             chkfinite(A) # balancing routines don't support NaNs and Infs
             ihi = Ref{BlasInt}()
             ilo = Ref{BlasInt}()
-            scale = similar(A, $relty, n)
+            if scale === nothing
+                scale = similar(A, $relty, n)
+            else
+                require_one_based_indexing(scale)
+                chkstride1(scale)
+                length(scale) == n || throw(DimensionMismatch(lazy"scale must have length $n"))
+            end
             info = Ref{BlasInt}()
             ccall((@blasfunc($gebal), libblastrampoline), Cvoid,
                   (Ref{UInt8}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt},
