@@ -195,11 +195,12 @@ end
 # in the factorized triangle reaches the diagonal of the factor, at the first NaN pivot.
 function _nanpivot(C, info)
     iszero(info) || return info
-    # a loop, because `findfirst` on the `diagview` of a `Matrix` allocates
-    for k in axes(C, 1)
-        isnan(C[k,k]) && return convert(BlasInt, k)
-    end
-    return info
+    # Search a view of the diagonal, as not every array type supports scalar indexing. With
+    # linear indices, the diagonal of a submatrix is a view of a reshaped array instead of a
+    # nested view, which such types may not support. For a `Matrix`, that reshape allocates.
+    indexstyle = C isa Matrix ? IndexCartesian() : IndexLinear()
+    k = findfirst(isnan, view(C, diagind(C, indexstyle)))
+    return k === nothing ? info : convert(BlasInt, k)
 end
 
 ## Non BLAS/LAPACK element types (generic)
