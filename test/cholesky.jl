@@ -813,4 +813,19 @@ end
     end
 end
 
+# A dense matrix that supports linear views but not scalar indexing.
+struct NonScalarMatrix{T} <: DenseMatrix{T}
+    data::Matrix{T}
+end
+Base.size(A::NonScalarMatrix) = size(A.data)
+Base.cconvert(::Type{Ptr{T}}, A::NonScalarMatrix{T}) where {T} = A.data
+Base.view(A::NonScalarMatrix, I::AbstractRange{<:Integer}) = view(A.data, I)
+
+@testset "cholesky! without scalar indexing" begin
+    for (x, info) in ((4.0, 0), (NaN, 2))
+        A = NonScalarMatrix([1.0 0; 0 x])
+        @test cholesky!(Hermitian(A); check=false).info == info
+    end
+end
+
 end # module TestCholesky
