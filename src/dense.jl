@@ -853,9 +853,9 @@ function exp!(A::StridedMatrix{T}) where T<:BlasFloat
         s  = log2(nA/5.4)               # power of 2 later reversed by squaring
         if s > 0
             si = ceil(Int,s)
-            twopowsi = convert(T,2^si)
+            invtwopowsi = exp2(-real(T)(si))
             for ind in eachindex(A)
-                A[ind] /= twopowsi
+                A[ind] *= invtwopowsi
             end
         end
         CC = T[64764752532480000.,32382376266240000.,7771770303897600.,
