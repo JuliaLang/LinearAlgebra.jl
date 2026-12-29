@@ -724,6 +724,29 @@ end
         @test (A^prevfloat(Inf16))[1,2] ≈ A[1,2] * prevfloat(Inf16)
     end
 
+    @testset "issue #1939" begin
+        for T in (Float32, ComplexF32)
+            for v in (3.0f19, 1.0f20, 3.0f38)
+                x = T <: Complex ? v * im : v
+                A = T[0 x; 0 0]
+                @test exp(A) ≈ I + A
+            end
+        end
+        # In Float64, a 1-ulp diagonal deficit in the Padé solve (e.g. from reciprocal
+        # scaling in trsm) underflows to zero over >= 63 squarings (issue #2046).
+        for T in (Float64, ComplexF64)
+            for v in (1.0e20, 1.0e300)
+                x = T <: Complex ? v * im : v
+                A = T[0 x; 0 0]
+                E = exp(A)
+                @test all(isfinite, E)
+                @test_broken E ≈ I + A
+            end
+        end
+        # balancing inflates the 1-norm to ~7.38e19 (si = 64), exercising the scaling branch (#1939)
+        @test all(isfinite, exp([0.0 1e-40 1.0; 1.0 0.0 0.0; 0.0 0.0 0.0]))
+    end
+
 end
 
 @testset "Matrix exponential for element types not supported by LAPACK" begin
