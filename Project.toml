@@ -9,6 +9,7 @@ libblastrampoline_jll = "8e850b90-86db-534c-a0d3-1478176c7d93"
 
 [compat]
 Libdl = "<0.0.1, 1"
+OpenBLAS_jll = "<0.0.1, 0.3"
 ParallelTestRunner = "2.8.2"
 
 [syntax]
