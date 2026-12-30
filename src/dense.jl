@@ -610,6 +610,7 @@ function integerpow(A::AbstractMatrix{T}, p) where T
     end
 end
 function schurpow(A::AbstractMatrix, p)
+    isdiag(A) && return applydiagonal(x -> x^p, A)
     T = promote_op(^, eltype(A), typeof(p))
     if istriu(A)
         cA = convert(AbstractMatrix{complex(float(T))}, A)
@@ -1212,6 +1213,10 @@ cbrt(A::TransposeAbsMat) = transpose(cbrt(parent(A)))
 
 function applydiagonal(f, A)
     dinv = f(Diagonal(A))
+    if A isa Union{UnitUpperTriangular, UnitLowerTriangular, Symmetric, SymTridiagonal}
+        # The result need not have a unit diagonal, and some wrappers reject off-diagonal writes.
+        return Matrix(dinv)
+    end
     copyto!(similar(A, eltype(dinv)), dinv)
 end
 
