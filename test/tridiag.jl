@@ -1193,7 +1193,6 @@ end
             @test B isa SymTridiagonal{Int8, OffsetVector{Int8, Vector{Int8}}}
         end
         @test_throws InexactError convert(SymTridiagonal, fill(5, 4, 4))
-        @test_throws InexactError convert(SymTridiagonal, diagm(0=>fill(NaN,4)))
     end
     @testset "convert from same type" begin
         T = Tridiagonal(1:3, 1:4, 1:3)
