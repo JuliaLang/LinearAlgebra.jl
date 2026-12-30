@@ -1476,7 +1476,7 @@ eigen(M::Bidiagonal; permute::Bool=true, scale::Bool=true, sortby=eigsortby) = E
 
 Base._sum(A::Bidiagonal, ::Colon) = sum(A.dv) + sum(A.ev)
 function Base._sum(A::Bidiagonal, dims::Integer)
-    res = Base.reducedim_initarray(A, dims, zero(eltype(A)))
+    res = Base.reducedim_init(identity, Base.add_sum, A, dims)
     n = length(A.dv)
     if n == 0
         # Just to be sure. This shouldn't happen since there is a check whether
@@ -1490,11 +1490,11 @@ function Base._sum(A::Bidiagonal, dims::Integer)
         if (dims == 1 && A.uplo == 'U') || (dims == 2 && A.uplo == 'L')
             res[1] = A.dv[1]
             for i = 2:length(A.dv)
-                res[i] = A.ev[i-1] + A.dv[i]
+                res[i] = sum((A.ev[i-1], A.dv[i]))
             end
         elseif (dims == 1 && A.uplo == 'L') || (dims == 2 && A.uplo == 'U')
             for i = 1:length(A.dv)-1
-                res[i] = A.ev[i] + A.dv[i]
+                res[i] = sum((A.ev[i], A.dv[i]))
             end
             res[end] = A.dv[end]
         elseif dims >= 3
