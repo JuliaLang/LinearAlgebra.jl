@@ -361,6 +361,7 @@ function applytri(f, A::HermOrSym, B::HermOrSym)
         f(uppertriangular(_conjugation(A)(A.data)), uppertriangular(B.data))
     end
 end
+_parent_tri(U::Union{UnitUpperTriangular, UnitLowerTriangular}) = Matrix(U)
 _parent_tri(U::UpperOrLowerTriangular) = parent(U)
 _parent_tri(U) = U
 parentof_applytri(f, args...) = applytri(_parent_tri∘f, args...)
