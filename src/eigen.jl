@@ -136,7 +136,7 @@ eigsortby(λ::Real) = λ
 eigsortby(λ::Complex) = (real(λ),imag(λ))
 # generic fallback for other number types, e.g. dimensionful quantities
 eigsortby(λ::Number) = (real(λ),imag(λ))
-function sorteig!(λ::AbstractVector, X::AbstractMatrix, sortby::Union{Function,Nothing}=eigsortby)
+function sorteig!(λ::AbstractVector, X::AbstractMatrix, sortby::F=eigsortby) where {F<:Union{Function,Nothing}}
     if sortby !== nothing && !issorted(λ, by=sortby)
         p = sortperm(λ; alg=QuickSort, by=sortby)
         permute!(λ, p)
@@ -144,7 +144,7 @@ function sorteig!(λ::AbstractVector, X::AbstractMatrix, sortby::Union{Function,
     end
     return λ, X
 end
-sorteig!(λ::AbstractVector, sortby::Union{Function,Nothing}=eigsortby) = sortby === nothing ? λ : sort!(λ, by=sortby)
+sorteig!(λ::AbstractVector, sortby::F=eigsortby) where {F<:Union{Function,Nothing}} = sortby === nothing ? λ : sort!(λ, by=sortby)
 
 # Complex matrices that are not `Hermitian`-typed get complex eigenvalues, even when the
 # Hermitian solver is used internally, so that the return type does not depend on values.
@@ -175,7 +175,7 @@ eigvec_normalize!(X::AbstractMatrix) = (foreach(eigvec_normalize!, eachcol(X)); 
 Same as [`eigen`](@ref), but saves space by overwriting the input `A` (and `B`), instead of
 creating a copy.
 """
-function eigen!(A::StridedMatrix{T}; permute::Bool=true, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where T<:BlasReal
+function eigen!(A::StridedMatrix{T}; permute::Bool=true, scale::Bool=true, sortby::F=eigsortby) where {T<:BlasReal, F<:Union{Function,Nothing}}
     n = size(A, 2)
     n == 0 && return Eigen(zeros(T, 0), zeros(T, 0, 0))
     issymmetric(A) && return eigen!(Symmetric(A), sortby=sortby)
@@ -198,7 +198,7 @@ function eigen!(A::StridedMatrix{T}; permute::Bool=true, scale::Bool=true, sortb
     return Eigen(sorteig!(complex.(WR, WI), evec, sortby)...)
 end
 
-function eigen!(A::StridedMatrix{T}; permute::Bool=true, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where T<:BlasComplex
+function eigen!(A::StridedMatrix{T}; permute::Bool=true, scale::Bool=true, sortby::F=eigsortby) where {T<:BlasComplex, F<:Union{Function,Nothing}}
     n = size(A, 2)
     n == 0 && return Eigen(zeros(T, 0), zeros(T, 0, 0))
     ishermitian(A) && return _complexvalues(eigen!(Hermitian(A), sortby=sortby))
@@ -270,10 +270,10 @@ julia> vals == F.values && vecs == F.vectors
 true
 ```
 """
-function eigen(A::AbstractMatrix{T}; permute::Bool=true, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where T
+function eigen(A::AbstractMatrix{T}; permute::Bool=true, scale::Bool=true, sortby::F=eigsortby) where {T, F<:Union{Function,Nothing}}
     _eigen(A; permute, scale, sortby)
 end
-function eigen(A::AbstractMatrix{T}; permute::Bool=true, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T <: Union{Float16,Complex{Float16}}}
+function eigen(A::AbstractMatrix{T}; permute::Bool=true, scale::Bool=true, sortby::F=eigsortby) where {T <: Union{Float16,Complex{Float16}}, F<:Union{Function,Nothing}}
     E = _eigen(A; permute, scale, sortby)
     values = convert(AbstractVector{eltype(E.values) <: Real ? Float16 : Complex{Float16}}, E.values)
     vectors = convert(AbstractMatrix{eltype(E.vectors) <: Real ? Float16 : Complex{Float16}}, E.vectors)
@@ -346,12 +346,12 @@ julia> A
   0.0        5.37228
 ```
 """
-function eigvals!(A::StridedMatrix{<:BlasReal}; permute::Bool=true, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby)
+function eigvals!(A::StridedMatrix{<:BlasReal}; permute::Bool=true, scale::Bool=true, sortby::F=eigsortby) where {F<:Union{Function,Nothing}}
     issymmetric(A) && return eigvals!(Symmetric(A); sortby)
     _, valsre, valsim, _ = LAPACK.geevx!(permute ? (scale ? 'B' : 'P') : (scale ? 'S' : 'N'), 'N', 'N', 'N', A)
     return sorteig!(iszero(valsim) ? valsre : complex.(valsre, valsim), sortby)
 end
-function eigvals!(A::StridedMatrix{<:BlasComplex}; permute::Bool=true, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby)
+function eigvals!(A::StridedMatrix{<:BlasComplex}; permute::Bool=true, scale::Bool=true, sortby::F=eigsortby) where {F<:Union{Function,Nothing}}
     ishermitian(A) && return complex(eigvals!(Hermitian(A); sortby))
     return sorteig!(LAPACK.geevx!(permute ? (scale ? 'B' : 'P') : (scale ? 'S' : 'N'), 'N', 'N', 'N', A)[2], sortby)
 end
@@ -499,7 +499,7 @@ function det(A::Eigen)
 end
 
 # Generalized eigenproblem
-function eigen!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::Union{Function,Nothing}=eigsortby) where T<:BlasReal
+function eigen!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::F=eigsortby) where {T<:BlasReal, F<:Union{Function,Nothing}}
     issymmetric(A) && isposdef(B) && return eigen!(Symmetric(A), Symmetric(B), sortby=sortby)
     n = size(A, 1)
     if LAPACK.version() < v"3.6.0"
@@ -526,7 +526,7 @@ function eigen!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::Union{Function
     return GeneralizedEigen(sorteig!(complex.(alphar, alphai)./beta, vecs, sortby)...)
 end
 
-function eigen!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::Union{Function,Nothing}=eigsortby) where T<:BlasComplex
+function eigen!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::F=eigsortby) where {T<:BlasComplex, F<:Union{Function,Nothing}}
     ishermitian(A) && isposdef(B) && return _complexvalues(eigen!(Hermitian(A), Hermitian(B), sortby=sortby))
     if LAPACK.version() < v"3.6.0"
         alpha, beta, _, vr = LAPACK.ggev!('N', 'V', A, B)
@@ -635,7 +635,7 @@ julia> B
  0.0  1.0
 ```
 """
-function eigvals!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::Union{Function,Nothing}=eigsortby) where T<:BlasReal
+function eigvals!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::F=eigsortby) where {T<:BlasReal, F<:Union{Function,Nothing}}
     issymmetric(A) && isposdef(B) && return sorteig!(eigvals!(Symmetric(A), Symmetric(B)), sortby)
     if LAPACK.version() < v"3.6.0"
         alphar, alphai, beta, vl, vr = LAPACK.ggev!('N', 'N', A, B)
@@ -644,7 +644,7 @@ function eigvals!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::Union{Functi
     end
     return sorteig!((iszero(alphai) ? alphar : complex.(alphar, alphai))./beta, sortby)
 end
-function eigvals!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::Union{Function,Nothing}=eigsortby) where T<:BlasComplex
+function eigvals!(A::StridedMatrix{T}, B::StridedMatrix{T}; sortby::F=eigsortby) where {T<:BlasComplex, F<:Union{Function,Nothing}}
     ishermitian(A) && isposdef(B) && return complex(sorteig!(eigvals!(Hermitian(A), Hermitian(B)), sortby))
     if LAPACK.version() < v"3.6.0"
         alpha, beta, vl, vr = LAPACK.ggev!('N', 'N', A, B)

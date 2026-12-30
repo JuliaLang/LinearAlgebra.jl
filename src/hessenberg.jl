@@ -412,18 +412,18 @@ end
 
 # faster eigenvalues, since we can skip the intermediate step of Hessenberg factorization.
 # note: permute==true is ignored, since that could spoil the upper-Hessenberg structure
-function eigvals!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T<:BlasComplex}
+function eigvals!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::F=eigsortby) where {T<:BlasComplex, F<:Union{Function,Nothing}}
     LAPACK.gebal!(scale ? 'S' : 'N', triu!(H.data, -1))
     return sorteig!(LAPACK.hseqr!('E', 'N', 1, size(H,1), H.data, H.data)[3], sortby)
 end
-function eigvals!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T<:BlasReal}
+function eigvals!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::F=eigsortby) where {T<:BlasReal, F<:Union{Function,Nothing}}
     LAPACK.gebal!(scale ? 'S' : 'N', triu!(H.data, -1))
     _, _, vals = LAPACK.hseqr!('E', 'N', 1, size(H,1), H.data, H.data)
     return sorteig!(isreal(vals) ? real(vals) : vals, sortby)
 end
 
 
-function eigen!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T<:BlasComplex}
+function eigen!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::F=eigsortby) where {T<:BlasComplex, F<:Union{Function,Nothing}}
     ilo, ihi, s = LAPACK.gebal!(scale ? 'S' : 'N', triu!(H.data, -1)) # balance by scaling
     _, Z, vals = LAPACK.hseqr!(H.data)
     LAPACK.trevc!('R', 'B', BlasInt[], H.data, Z, Z) # set Z to right eigenvecs
@@ -431,7 +431,7 @@ function eigen!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, 
     return Eigen(sorteig!(vals, eigvec_normalize!(Z), sortby)...)
 end
 
-function eigen!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::Union{Function,Nothing}=eigsortby) where {T<:BlasReal}
+function eigen!(H::UpperHessenberg{T, <:StridedMatrix{T}}; permute::Bool=false, scale::Bool=true, sortby::F=eigsortby) where {T<:BlasReal, F<:Union{Function,Nothing}}
     ilo, ihi, s = LAPACK.gebal!(scale ? 'S' : 'N', triu!(H.data, -1)) # balance by scaling
     _, Z, vals = LAPACK.hseqr!(H.data)
     LAPACK.trevc!('R', 'B', BlasInt[], H.data, Z, Z) # set Z to right eigenvecs (for complex, see below)

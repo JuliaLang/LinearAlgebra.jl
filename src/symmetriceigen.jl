@@ -19,7 +19,7 @@ Defaults to `LinearAlegbra.RobustRepresentations()`, which corresponds to the LA
 default_eigen_alg(@nospecialize(A)) = RobustRepresentations()
 
 # Eigensolvers for symmetric and Hermitian matrices
-function eigen!(A::RealHermSymComplexHerm{<:BlasReal,<:StridedMatrix}; alg::Algorithm = default_eigen_alg(A), sortby::Union{Function,Nothing}=eigsortby)
+function eigen!(A::RealHermSymComplexHerm{<:BlasReal,<:StridedMatrix}; alg::Algorithm = default_eigen_alg(A), sortby::F=eigsortby) where {F<:Union{Function,Nothing}}
     sortby2 = sortby == eigsortby ? nothing : sortby # eigsortby is done by LAPACK.syev*
     if alg === DivideAndConquer()
         Eigen(sorteig!(LAPACK.syevd!('V', A.uplo, A.data)..., sortby2)...)
@@ -56,7 +56,7 @@ The default `alg` used may change in the future.
 
 The following functions are available for `Eigen` objects: [`inv`](@ref), [`det`](@ref), and [`isposdef`](@ref).
 """
-function eigen(A::RealHermSymComplexHerm; alg::Algorithm = default_eigen_alg(A), sortby::Union{Function,Nothing}=eigsortby)
+function eigen(A::RealHermSymComplexHerm; alg::Algorithm = default_eigen_alg(A), sortby::F=eigsortby) where {F<:Union{Function,Nothing}}
     _eigen(A; alg, sortby)
 end
 
@@ -66,7 +66,7 @@ function _eigen(A::RealHermSymComplexHerm; alg::Algorithm, sortby)
     eigen!(eigencopy_oftype(A, S); alg, sortby)
 end
 
-function _eigen(A::RealHermSymComplexHerm{Float16}; alg::Algorithm, sortby::Union{Function,Nothing}=eigsortby)
+function _eigen(A::RealHermSymComplexHerm{Float16}; alg::Algorithm, sortby::F=eigsortby) where {F<:Union{Function,Nothing}}
     S = eigtype(A)
     E = eigen!(eigencopy_oftype(A, S); alg, sortby)
     values = convert(AbstractVector{Float16}, E.values)
@@ -125,7 +125,7 @@ function eigen(A::RealHermSymComplexHerm, vl::Real, vh::Real)
 end
 
 
-function eigvals!(A::RealHermSymComplexHerm{<:BlasReal,<:StridedMatrix}; alg::Algorithm = default_eigen_alg(A), sortby::Union{Function,Nothing}=eigsortby)
+function eigvals!(A::RealHermSymComplexHerm{<:BlasReal,<:StridedMatrix}; alg::Algorithm = default_eigen_alg(A), sortby::F=eigsortby) where {F<:Union{Function,Nothing}}
     vals::Vector{real(eltype(A))} = if alg === DivideAndConquer()
         LAPACK.syevd!('N', A.uplo, A.data)
     elseif alg === QRIteration()
@@ -158,7 +158,7 @@ The default `alg` used may change in the future.
     The `alg` keyword argument requires Julia 1.12 or later.
 
 """
-function eigvals(A::RealHermSymComplexHerm; alg::Algorithm = default_eigen_alg(A), sortby::Union{Function,Nothing}=eigsortby)
+function eigvals(A::RealHermSymComplexHerm; alg::Algorithm = default_eigen_alg(A), sortby::F=eigsortby) where {F<:Union{Function,Nothing}}
     S = eigtype(A)
     _tohalf(eltype(A), eigvals!(eigencopy_oftype(A, S); alg, sortby))
 end
@@ -251,23 +251,23 @@ function eigen(A::HermOrSym{TA}, B::HermOrSym{TB}; kws...) where {TA,TB}
     return _tohalf(promote_type(TA, TB), eigen!(eigencopy_oftype(A, S), eigencopy_oftype(B, S); kws...))
 end
 
-function eigen!(A::HermOrSym{T,S}, B::HermOrSym{T,S}; sortby::Union{Function,Nothing}=nothing) where {T<:BlasReal,S<:StridedMatrix}
+function eigen!(A::HermOrSym{T,S}, B::HermOrSym{T,S}; sortby::F=nothing) where {T<:BlasReal,S<:StridedMatrix, F<:Union{Function,Nothing}}
     vals, vecs, _ = LAPACK.sygvd!(1, 'V', A.uplo, A.data, B.uplo == A.uplo ? B.data : copy(B.data'))
     GeneralizedEigen(sorteig!(vals, vecs, sortby)...)
 end
-function eigen!(A::Hermitian{T,S}, B::Hermitian{T,S}; sortby::Union{Function,Nothing}=nothing) where {T<:BlasComplex,S<:StridedMatrix}
+function eigen!(A::Hermitian{T,S}, B::Hermitian{T,S}; sortby::F=nothing) where {T<:BlasComplex,S<:StridedMatrix, F<:Union{Function,Nothing}}
     vals, vecs, _ = LAPACK.sygvd!(1, 'V', A.uplo, A.data, B.uplo == A.uplo ? B.data : copy(B.data'))
     GeneralizedEigen(sorteig!(vals, vecs, sortby)...)
 end
 
-function eigen(A::AbstractMatrix, C::Cholesky; sortby::Union{Function,Nothing}=nothing)
+function eigen(A::AbstractMatrix, C::Cholesky; sortby::F=nothing) where {F<:Union{Function,Nothing}}
     if ishermitian(A)
         eigen!(eigencopy_oftype(Hermitian(A), eigtype(A)), C; sortby)
     else
         eigen!(copy_similar(A, eigtype(A)), C; sortby)
     end
 end
-function eigen!(A::AbstractMatrix, C::Cholesky; sortby::Union{Function,Nothing}=nothing)
+function eigen!(A::AbstractMatrix, C::Cholesky; sortby::F=nothing) where {F<:Union{Function,Nothing}}
     # Cholesky decomposition based eigenvalues and eigenvectors
     vals, w = eigen!(UtiAUi!(A, C.U))
     vecs = C.U \ w
@@ -275,10 +275,10 @@ function eigen!(A::AbstractMatrix, C::Cholesky; sortby::Union{Function,Nothing}=
 end
 
 # Bunch-Kaufmann (LDLT) based solution for generalized eigenvalues and eigenvectors
-function eigen(A::StridedMatrix{T}, B::BunchKaufman{T,<:AbstractMatrix}; sortby::Union{Function,Nothing}=nothing) where {T<:BlasFloat}
+function eigen(A::StridedMatrix{T}, B::BunchKaufman{T,<:AbstractMatrix}; sortby::F=nothing) where {T<:BlasFloat, F<:Union{Function,Nothing}}
     eigen!(copy(A), copy(B); sortby)
 end
-function eigen!(A::StridedMatrix{T}, B::BunchKaufman{T,<:StridedMatrix}; sortby::Union{Function,Nothing}=nothing) where {T<:BlasFloat}
+function eigen!(A::StridedMatrix{T}, B::BunchKaufman{T,<:StridedMatrix}; sortby::F=nothing) where {T<:BlasFloat, F<:Union{Function,Nothing}}
     M, TD, p = getproperties!(B)
     # Compute generalized eigenvalues of equivalent matrix:
     #    A' = inv(Tridiagonal(dl,d,du))*inv(M)*P*A*P'*inv(M')
@@ -299,10 +299,10 @@ function eigen!(A::StridedMatrix{T}, B::BunchKaufman{T,<:StridedMatrix}; sortby:
 end
 
 # LU based solution for generalized eigenvalues and eigenvectors
-function eigen(A::StridedMatrix{T}, F::LU{T,<:StridedMatrix}; sortby::Union{Function,Nothing}=nothing) where {T}
+function eigen(A::StridedMatrix{T}, F::LU{T,<:StridedMatrix}; sortby::FS=nothing) where {T, FS<:Union{Function,Nothing}}
     return eigen!(copy(A), copy(F); sortby)
 end
-function eigen!(A::StridedMatrix{T}, F::LU{T,<:StridedMatrix}; sortby::Union{Function,Nothing}=nothing) where {T}
+function eigen!(A::StridedMatrix{T}, F::LU{T,<:StridedMatrix}; sortby::FS=nothing) where {T, FS<:Union{Function,Nothing}}
     L = UnitLowerTriangular(F.L)
     U = UpperTriangular(F.U)
     permuterows!(A, F.p)
@@ -328,12 +328,12 @@ function eigvals(A::HermOrSym{TA}, B::HermOrSym{TB}; kws...) where {TA,TB}
     return _tohalf(promote_type(TA, TB), eigvals!(eigencopy_oftype(A, S), eigencopy_oftype(B, S); kws...))
 end
 
-function eigvals!(A::HermOrSym{T,S}, B::HermOrSym{T,S}; sortby::Union{Function,Nothing}=nothing) where {T<:BlasReal,S<:StridedMatrix}
+function eigvals!(A::HermOrSym{T,S}, B::HermOrSym{T,S}; sortby::F=nothing) where {T<:BlasReal,S<:StridedMatrix, F<:Union{Function,Nothing}}
     vals = LAPACK.sygvd!(1, 'N', A.uplo, A.data, B.uplo == A.uplo ? B.data : copy(B.data'))[1]
     isnothing(sortby) || sort!(vals, by=sortby)
     return vals
 end
-function eigvals!(A::Hermitian{T,S}, B::Hermitian{T,S}; sortby::Union{Function,Nothing}=nothing) where {T<:BlasComplex,S<:StridedMatrix}
+function eigvals!(A::Hermitian{T,S}, B::Hermitian{T,S}; sortby::F=nothing) where {T<:BlasComplex,S<:StridedMatrix, F<:Union{Function,Nothing}}
     vals = LAPACK.sygvd!(1, 'N', A.uplo, A.data, B.uplo == A.uplo ? B.data : copy(B.data'))[1]
     isnothing(sortby) || sort!(vals, by=sortby)
     return vals
@@ -346,23 +346,23 @@ function eigvecs(A::RealHermSymComplexHerm, eigvals::AbstractVector{<:Real})
     return F.Q * X    # transform eigvecs of F.H back to eigvecs of A
 end
 
-function eigvals(A::AbstractMatrix, C::Cholesky; sortby::Union{Function,Nothing}=nothing)
+function eigvals(A::AbstractMatrix, C::Cholesky; sortby::F=nothing) where {F<:Union{Function,Nothing}}
     if ishermitian(A)
         eigvals!(eigencopy_oftype(Hermitian(A), eigtype(A)), C; sortby)
     else
         eigvals!(copy_similar(A, eigtype(A)), C; sortby)
     end
 end
-function eigvals!(A::AbstractMatrix{T}, C::Cholesky{T, <:AbstractMatrix}; sortby::Union{Function,Nothing}=nothing) where {T<:Number}
+function eigvals!(A::AbstractMatrix{T}, C::Cholesky{T, <:AbstractMatrix}; sortby::F=nothing) where {T<:Number, F<:Union{Function,Nothing}}
     # Cholesky decomposition based eigenvalues
     return eigvals!(UtiAUi!(A, C.U); sortby)
 end
 
 # Bunch-Kaufmann (LDLT) based solution for generalized eigenvalues
-function eigvals(A::StridedMatrix{T}, B::BunchKaufman{T,<:AbstractMatrix}; sortby::Union{Function,Nothing}=nothing) where {T<:BlasFloat}
+function eigvals(A::StridedMatrix{T}, B::BunchKaufman{T,<:AbstractMatrix}; sortby::F=nothing) where {T<:BlasFloat, F<:Union{Function,Nothing}}
     eigvals!(copy(A), copy(B); sortby)
 end
-function eigvals!(A::StridedMatrix{T}, B::BunchKaufman{T,<:StridedMatrix}; sortby::Union{Function,Nothing}=nothing) where {T<:BlasFloat}
+function eigvals!(A::StridedMatrix{T}, B::BunchKaufman{T,<:StridedMatrix}; sortby::F=nothing) where {T<:BlasFloat, F<:Union{Function,Nothing}}
     M, TD, p = getproperties!(B)
     # Compute generalized eigenvalues of equivalent matrix:
     #    A' = inv(Tridiagonal(dl,d,du))*inv(M)*P*A*P'*inv(M')
@@ -376,10 +376,10 @@ function eigvals!(A::StridedMatrix{T}, B::BunchKaufman{T,<:StridedMatrix}; sortb
 end
 
 # LU based solution for generalized eigenvalues
-function eigvals(A::StridedMatrix{T}, F::LU{T,<:StridedMatrix}; sortby::Union{Function,Nothing}=nothing) where {T}
+function eigvals(A::StridedMatrix{T}, F::LU{T,<:StridedMatrix}; sortby::FS=nothing) where {T, FS<:Union{Function,Nothing}}
     return eigvals!(copy(A), copy(F); sortby)
 end
-function eigvals!(A::StridedMatrix{T}, F::LU{T,<:StridedMatrix}; sortby::Union{Function,Nothing}=nothing) where {T}
+function eigvals!(A::StridedMatrix{T}, F::LU{T,<:StridedMatrix}; sortby::FS=nothing) where {T, FS<:Union{Function,Nothing}}
     L = UnitLowerTriangular(F.L)
     U = UpperTriangular(F.U)
     # Compute generalized eigenvalues of equivalent matrix:
