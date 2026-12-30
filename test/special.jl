@@ -918,4 +918,20 @@ end
     end
 end
 
+@testset "issue #1866" begin
+    d = Int8[100, 110, 120]
+    e = Int8[40, 50]
+    for A in (Bidiagonal(d, e, :U), Bidiagonal(d, e, :L),
+              Tridiagonal(UInt8[1, 2], UInt8[255, 255, 255], UInt8[3, 4]),
+              SymTridiagonal(d, e))
+        M = Matrix(A)
+        for dim in 1:2
+            actual = sum(A; dims=dim)
+            expected = sum(M; dims=dim)
+            @test actual == expected
+            @test eltype(actual) == eltype(expected)
+        end
+    end
+end
+
 end # module TestSpecial
