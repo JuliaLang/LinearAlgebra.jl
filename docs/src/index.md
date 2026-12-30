@@ -702,7 +702,7 @@ LinearAlgebra.BLAS.rot!
 LinearAlgebra.BLAS.scal!
 LinearAlgebra.BLAS.scal
 LinearAlgebra.BLAS.blascopy!
-# xAXPY!
+LinearAlgebra.BLAS.axpy!
 # xAXPBY!
 LinearAlgebra.BLAS.dot
 LinearAlgebra.BLAS.dotu

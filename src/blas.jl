@@ -615,9 +615,14 @@ end
 ## axpy
 
 """
+    axpy!(n, a, X, incx, Y, incy)
     axpy!(a, X, Y)
 
 Overwrite `Y` with `X*a + Y`, where `a` is a scalar. Return `Y`.
+
+The six-argument form updates `n` elements using strides `incx` in `X` and
+`incy` in `Y`. The caller must ensure that both arrays have enough storage
+for the specified lengths and strides.
 
 # Examples
 ```jldoctest
@@ -628,6 +633,12 @@ julia> y = [4. ;; 5 ;; 6];
 julia> BLAS.axpy!(2, x, y)
 1×3 Matrix{Float64}:
  6.0  9.0  12.0
+
+julia> BLAS.axpy!(3, 2.0, [1.0, 2, 3, 4, 5], 2, zeros(3), 1)
+3-element Vector{Float64}:
+  2.0
+  6.0
+ 10.0
 ```
 """
 function axpy! end
