@@ -1401,6 +1401,8 @@ end
     @test U isa typeof(B) && U == B && U.uplo == 'L' && !Base.mightalias(M, U)
     # empty arrays may share their memory address, so empty bands must not alias
     @test !Base.mightalias(Bidiagonal([1.0], Float64[], :U), Bidiagonal([2.0], Float64[], :L))
+    # the number of ids does not depend on the size
+    @test @inferred(Base.dataids(Bidiagonal([1.0], Float64[], :U))) isa NTuple{2,UInt}
     # copying and broadcasting into the memory backing the source
     M0 = copy(M)
     copyto!(M, B)
