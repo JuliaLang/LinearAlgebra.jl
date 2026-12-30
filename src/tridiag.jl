@@ -1048,7 +1048,7 @@ function Base._sum(A::SymTridiagonal, ::Colon)
 end
 
 function Base._sum(A::Tridiagonal, dims::Integer)
-    res = Base.reducedim_initarray(A, dims, zero(eltype(A)))
+    res = Base.reducedim_init(identity, Base.add_sum, A, dims)
     n = length(A.d)
     if n == 0
         return res
@@ -1058,17 +1058,17 @@ function Base._sum(A::Tridiagonal, dims::Integer)
     end
     @inbounds begin
         if dims == 1
-            res[1] = A.dl[1] + A.d[1]
+            res[1] = sum((A.dl[1], A.d[1]))
             for i = 2:n-1
-                res[i] = A.dl[i] + A.d[i] + A.du[i-1]
+                res[i] = sum((A.dl[i], A.d[i], A.du[i-1]))
             end
-            res[n] = A.d[n] + A.du[n-1]
+            res[n] = sum((A.d[n], A.du[n-1]))
         elseif dims == 2
-            res[1] = A.d[1] + A.du[1]
+            res[1] = sum((A.d[1], A.du[1]))
             for i = 2:n-1
-                res[i] = A.dl[i-1] + A.d[i] + A.du[i]
+                res[i] = sum((A.dl[i-1], A.d[i], A.du[i]))
             end
-            res[n] = A.dl[n-1] + A.d[n]
+            res[n] = sum((A.dl[n-1], A.d[n]))
         elseif dims >= 3
             for i = 1:n-1
                 res[i,i+1] = A.du[i]
@@ -1082,7 +1082,7 @@ function Base._sum(A::Tridiagonal, dims::Integer)
 end
 
 function Base._sum(A::SymTridiagonal, dims::Integer)
-    res = Base.reducedim_initarray(A, dims, zero(eltype(A)))
+    res = Base.reducedim_init(identity, Base.add_sum, A, dims)
     n = length(A.dv)
     if n == 0
         return res
@@ -1092,17 +1092,17 @@ function Base._sum(A::SymTridiagonal, dims::Integer)
     end
     @inbounds begin
         if dims == 1
-            res[1] = transpose(A.ev[1]) + symmetric(A.dv[1], :U)
+            res[1] = sum((transpose(A.ev[1]), symmetric(A.dv[1], :U)))
             for i = 2:n-1
-                res[i] = transpose(A.ev[i]) + symmetric(A.dv[i], :U) + A.ev[i-1]
+                res[i] = sum((transpose(A.ev[i]), symmetric(A.dv[i], :U), A.ev[i-1]))
             end
-            res[n] = symmetric(A.dv[n], :U) + A.ev[n-1]
+            res[n] = sum((symmetric(A.dv[n], :U), A.ev[n-1]))
         elseif dims == 2
-            res[1] = symmetric(A.dv[1], :U) + A.ev[1]
+            res[1] = sum((symmetric(A.dv[1], :U), A.ev[1]))
             for i = 2:n-1
-                res[i] = transpose(A.ev[i-1]) + symmetric(A.dv[i], :U) + A.ev[i]
+                res[i] = sum((transpose(A.ev[i-1]), symmetric(A.dv[i], :U), A.ev[i]))
             end
-            res[n] = transpose(A.ev[n-1]) + symmetric(A.dv[n], :U)
+            res[n] = sum((transpose(A.ev[n-1]), symmetric(A.dv[n], :U)))
         elseif dims >= 3
             for i = 1:n-1
                 res[i,i+1] = A.ev[i]
