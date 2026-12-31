@@ -724,6 +724,18 @@ end
         @test (A^prevfloat(Inf16))[1,2] ≈ A[1,2] * prevfloat(Inf16)
     end
 
+    @testset "Padé diagonal accuracy under repeated squaring" begin
+        for T in (Float64, ComplexF64)
+            x = T <: Complex ? 1.0e19im : 1.0e19
+            A = T[0 x; 0 0]
+            E = exp(A)
+            @test E ≈ I + A
+            @test E[1, 1] == one(T) && E[2, 2] == one(T)
+        end
+        A = [0.0 1e-38 1.0; 1.0 0.0 0.0; 0.0 0.0 0.0]
+        @test exp(A) ≈ Float64.(exp(big.(A)))
+    end
+
 end
 
 @testset "Matrix exponential for element types not supported by LAPACK" begin

@@ -841,14 +841,17 @@ function exp!(A::StridedMatrix{T}) where T<:BlasFloat
         mul!(P, A, U)
         # P may be seen as an alias for U in the following code
 
-        # Padé approximant:  (V-U)\(V+U)
-        VminU, VplusU = V, U # Reuse already allocated arrays
+        # Padé approximant:  I + (V-U)\(2U)
+        VminU, twoU = V, U # Reuse already allocated arrays
         for ind in eachindex(V, U)
             vi, ui = V[ind], P[ind]
             VminU[ind] = vi - ui
-            VplusU[ind] = vi + ui
+            twoU[ind] = 2 * ui
         end
-        X = LAPACK.gesv!(VminU, VplusU)[1]
+        X = LAPACK.gesv!(VminU, twoU)[1]
+        for i in diagind(X, IndexStyle(X))
+            X[i] += one(T)
+        end
     else
         s  = log2(nA/5.4)               # power of 2 later reversed by squaring
         if s > 0
@@ -890,10 +893,13 @@ function exp!(A::StridedMatrix{T}) where T<:BlasFloat
         V = mul!(tmp2, A6, tmp1, true, true)
 
         for ind in eachindex(tmp1)
-            tmp1[ind] = V[ind] + U[ind]
+            tmp1[ind] = 2 * U[ind]
             tmp2[ind] = V[ind] - U[ind] # tmp2 already contained V but this seems more readable
         end
-        X = LAPACK.gesv!(tmp2, tmp1)[1] # X now contains r_13 in Higham 2008
+        X = LAPACK.gesv!(tmp2, tmp1)[1]
+        for i in diagind(X, IndexStyle(X))
+            X[i] += one(T)
+        end # X now contains r_13 in Higham 2008
 
         if s > 0
             # Repeated squaring to compute X = r_13^(2^si)
