@@ -1395,6 +1395,14 @@ end
     end
 end
 
+@testset "issue #1839" begin
+    A = SymTridiagonal(zeros(45), repeat([1e-10, 1e-10, 1.0, 1e-30], 11))
+    for F in (eigen(A, 2:45), eigen(A, -2.0, 2.0))
+        @test A * F.vectors ≈ F.vectors * Diagonal(F.values)
+        @test F.vectors'F.vectors ≈ I
+    end
+end
+
 @testset "Tridiagonal corner cases" begin
     # cholesky of a non-Hermitian matrix
     T = Tridiagonal([1.0, 2], [3.0, 4, 5], [6.0, 7])
