@@ -867,4 +867,14 @@ Base.view(A::NonScalarMatrix, I::AbstractRange{<:Integer}) = view(A.data, I)
     end
 end
 
+@testset "BLAS triangular solves without scalar indexing" begin
+    A = NonScalarMatrix([2.0 1.0; 0.0 4.0])
+    @test BLAS.trsv!('U', 'N', 'N', A, [5.0, 4.0]) == [2.0, 1.0]
+    @test BLAS.trsm!('L', 'U', 'N', 'N', 1.0, A, [5.0 2.0; 4.0 0.0]) ==
+        [2.0 1.0; 1.0 0.0]
+    singular = NonScalarMatrix([2.0 1.0; 0.0 0.0])
+    @test_throws SingularException(2) BLAS.trsv!('U', 'N', 'N', singular, [5.0, 4.0])
+    @test_throws SingularException(2) BLAS.trsm!('L', 'U', 'N', 'N', 1.0, singular, ones(2, 2))
+end
+
 end # module TestCholesky

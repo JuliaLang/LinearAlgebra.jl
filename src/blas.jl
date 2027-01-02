@@ -6,6 +6,7 @@ Interface to BLAS subroutines.
 module BLAS
 
 using Base: require_one_based_indexing, USE_BLAS64
+import ..LinearAlgebra
 
 export
 # Note: `xFUNC_NAME` is a placeholder for not exported BLAS functions
@@ -1486,6 +1487,20 @@ are assumed to be all ones.
 """
 function trsv end
 
+@inline function check_triangular_diagonal(A::Union{Matrix,SubArray{<:Any,2,<:Array}})
+    for i in axes(A, 1)
+        iszero(A[i,i]) && throw(SingularException(i))
+    end
+    return nothing
+end
+
+function check_triangular_diagonal(A)
+    # Use a linear view for array types that disallow scalar indexing.
+    k = findfirst(iszero, view(A, LinearAlgebra.diagind(A, IndexLinear())))
+    k === nothing || throw(SingularException(k))
+    return nothing
+end
+
 for (fname, elty) in ((:dtrsv_,:Float64),
                         (:strsv_,:Float32),
                         (:ztrsv_,:ComplexF64),
@@ -1505,11 +1520,7 @@ for (fname, elty) in ((:dtrsv_,:Float64),
                 throw(DimensionMismatch(lazy"size of A is $n != length(x) = $(length(x))"))
             end
             lda = chklda(A)
-            if diag == 'N'
-                for i in 1:n
-                    iszero(A[i,i]) && throw(SingularException(i))
-                end
-            end
+            diag == 'N' && check_triangular_diagonal(A)
             px, stx = vec_pointer_stride(x, ArgumentError("input vector with 0 stride is not allowed"))
             GC.@preserve x ccall((@blasfunc($fname), libblastrampoline), Cvoid,
                 (Ref{UInt8}, Ref{UInt8}, Ref{UInt8}, Ref{BlasInt},
@@ -2368,11 +2379,7 @@ for (mmname, smname, elty) in
             end
             chkstride1(A)
             chkstride1(B)
-            if diag == 'N'
-                for i in 1:k
-                    iszero(A[i,i]) && throw(SingularException(i))
-                end
-            end
+            diag == 'N' && check_triangular_diagonal(A)
             ccall((@blasfunc($smname), libblastrampoline), Cvoid,
                    (Ref{UInt8}, Ref{UInt8}, Ref{UInt8}, Ref{UInt8},
                     Ref{BlasInt}, Ref{BlasInt}, Ref{$elty}, Ptr{$elty},
