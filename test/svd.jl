@@ -7,6 +7,13 @@ isdefined(Main, :pruned_old_LA) || @eval Main include("prune_old_LA.jl")
 using Test, LinearAlgebra, Random
 using LinearAlgebra: BlasComplex, BlasFloat, BlasReal, QRPivoted
 
+const TESTDIR = joinpath(dirname(pathof(LinearAlgebra)), "..", "test")
+const TESTHELPERS = joinpath(TESTDIR, "testhelpers", "testhelpers.jl")
+isdefined(Main, :LinearAlgebraTestHelpers) || Base.include(Main, TESTHELPERS)
+
+using Main.LinearAlgebraTestHelpers.Furlongs
+using Main.LinearAlgebraTestHelpers.SizedArrays
+
 @testset "Simple svdvals / svd tests" begin
     ≊(x,y) = isapprox(x,y,rtol=1e-15)
 
@@ -365,6 +372,14 @@ end
     # the first n rows of B hold the solution, which is zero
     @test ldiv!(F, copy(B); atol = 2)[1:2, :] == zeros(2, 2)
     @test ldiv!(F, copy(B))[1:2, :] ≈ [1.0 2; 3000 4000]
+    # right-hand sides with non-scalar elements use their own zero
+    F = svd(zeros(2, 2))
+    b = Furlong.([1.0, 2.0])
+    @test ldiv!(F, copy(b)) == zero.(b)
+    @test F \ b == zero.(b)
+    b = [SizedArray{(2,)}([1.0, 2.0]), SizedArray{(2,)}([3.0, 4.0])]
+    @test ldiv!(F, copy(b)) == zero.(b)
+    @test F \ b == zero.(b)
 end
 
 @testset "Infs and NaNs" begin

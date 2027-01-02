@@ -315,7 +315,7 @@ function ldiv!(F::SVD{T}, B::AbstractVecOrMat; atol::Number=zero(eltype(F.S)), r
     m, n = size(F)
     k = _count_svdvals(F.S, atol, rtol)
     if k == 0
-        B[1:n, :] .= 0
+        fill!(selectdim(B, 1, 1:n), zero(eltype(B)))
     else
         temp = view(F.U, :, 1:k)' * selectdim(B, 1, 1:m)
         ldiv!(Diagonal(view(F.S, 1:k)), temp)
