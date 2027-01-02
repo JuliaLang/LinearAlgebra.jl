@@ -164,9 +164,10 @@ axes(M::SymTridiagonal) = (ax = axes(M.dv, 1); (ax, ax))
 similar(S::SymTridiagonal, ::Type{T}) where {T} = SymTridiagonal(similar(S.dv, T), similar(S.ev, T))
 similar(S::SymTridiagonal, ::Type{T}, dims::Union{Dims{1},Dims{2}}) where {T} = similar(S.dv, T, dims)
 
-# All empty arrays may share the same memory address, so skip empty bands: a nonempty
-# banded matrix may have empty off-diagonals, which must not appear to alias each other
-_band_dataids(v::AbstractVector) = isempty(v) ? () : Base.dataids(v)
+# All empty arrays may share the same memory address, so identify empty bands by `objectid`:
+# a nonempty banded matrix may have empty off-diagonals, which must not appear to alias each
+# other. The number of ids must not depend on the length of `v`, for inference.
+_band_dataids(v::AbstractVector) = isempty(v) ? map(_ -> objectid(v), Base.dataids(v)) : Base.dataids(v)
 
 Base.dataids(S::SymTridiagonal) = (_band_dataids(S.dv)..., _band_dataids(S.ev)...)
 aliasparts(S::SymTridiagonal) = (aliasparts(S.dv)..., aliasparts(S.ev)...)
