@@ -1004,6 +1004,7 @@ end
 (::LBTOpenBLASCallback)() = lbt_openblas_onload_callback()
 
 function __init__()
+    @atomic :monotonic BLAS._cancel_flag_setter = BLAS._CANCEL_UNKNOWN
     libblastrampoline_jll.add_dependency!(OpenBLAS_jll, libopenblas, LBTOpenBLASCallback())
 end
 
