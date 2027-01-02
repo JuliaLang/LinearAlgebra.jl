@@ -298,16 +298,16 @@ rdiv!(B::AbstractVecOrMat, A::SymTridiagonal; shift::Number=false) =
 
 # tridiagonal eigensolver meta-algorithm from LAPACK.syevr! for alg==RobustRepresentations()
 #   - if all eigenvalues are desired, call stev == sterf (eigvals) or stegr == stemr (eigen)
-#   - otherwise, and also if an error occurs, fall back to stebz and (if eigvecs wanted) stein
+#   - if only some are desired, call stebz (eigvals) or stegr == stemr (eigen); syevr calls
+#     stebz and then stein for eigen, but stein can silently return wrong eigenvectors (#1839)
+#   - if an error occurs, fall back to stebz and (if eigvecs wanted) stein
 function syevr_tri_eigen(range::AbstractChar, dv::AbstractVector{T}, ev::AbstractVector{T}, vl::Real, vu::Real, il::Integer, iu::Integer; sortby = eigsortby) where {T<:BlasReal}
-    if range == 'A' || (range == 'I' && il == 1 && iu == length(dv))
-        try
-            # need to copy dv, ev so that they are available for fallbacks, below
-            values, vectors = LAPACK.stegr!('V', range, copymutable(dv), copymutable(ev), vl, vu, il, iu)
-            return Eigen(sorteig!(values, vectors, sortby == eigsortby ? nothing : sortby)...)
-        catch ex
-            ex isa LAPACKException || rethrow()
-        end
+    try
+        # need to copy dv, ev so that they are available for fallbacks, below
+        values, vectors = LAPACK.stegr!('V', range, copymutable(dv), copymutable(ev), vl, vu, il, iu)
+        return Eigen(sorteig!(values, vectors, sortby == eigsortby ? nothing : sortby)...)
+    catch ex
+        ex isa LAPACKException || rethrow()
     end
     # note that these functions do not actually modify dv, ev, despite the !
     values, iblock, isplit = LAPACK.stebz!(range, 'B', T(vl), T(vu), il, iu, -1.0, dv, ev)
